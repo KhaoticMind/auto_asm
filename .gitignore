@@ -1,0 +1,26 @@
+# dados de execução (nunca versionar: contém evidências e achados)
+data/
+reports/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+scope.json
+scope-*.json
+config.json
+
+# varredura de porta solta na raiz (XML do nmap tem IP interno e porta aberta)
+nmap_*.xml
+*.gnmap
+*.nmap
+
+# gate local de leak do gitleaks: o arquivo CONTÉM a identificação do cliente
+# (nome + faixa de IP) que ele procura — versioná-lo seria o vazamento
+.gitleaks.toml
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+*.egg-info/

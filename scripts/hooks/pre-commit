@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# pre-commit: gate de leak (gitleaks) no conteúdo que está sendo commitado.
+#
+# O gate é LOCAL por desenho: o config (.gitleaks.toml) contém a identificação
+# do cliente (nome + faixa de IP) que ele procura, então NÃO é versionado.
+# Sem o config (ou sem o gitleaks no PATH), o hook avisa e deixa passar —
+# não quebra commit em máquina que não tem o gate montado.
+#
+# Habilitar num clone:  git config core.hooksPath scripts/hooks
+# Escape hatch:         git commit --no-verify
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+config=".gitleaks.toml"
+
+if [ ! -f "$config" ]; then
+  echo "aviso: $config não existe — gate de leak desligado nesta máquina" >&2
+  exit 0
+fi
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "aviso: gitleaks não encontrado no PATH — gate de leak desligado" >&2
+  exit 0
+fi
+
+# nada staged (ou só deleções) => nada a varrer
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
+[ -z "$staged" ] && exit 0
+
+# exporta o conteúdo STAGED (não o working tree) para um dir temporário
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+while IFS= read -r f; do
+  [ -z "$f" ] && continue
+  mkdir -p "$tmp/$(dirname "$f")"
+  git show ":$f" > "$tmp/$f" 2>/dev/null || continue
+done <<< "$staged"
+
+if ! gitleaks dir "$tmp" --config "$config" --no-banner --redact; then
+  cat >&2 << 'EOF'
+
+COMMIT BLOQUEADO: o gitleaks identificou leak no conteúdo staged
+(regras: identificação do cliente e faixa de IP do escopo — ver .gitleaks.toml).
+Corrija o conteúdo e tente de novo. Escape hatch consciente: --no-verify.
+EOF
+  exit 1
+fi

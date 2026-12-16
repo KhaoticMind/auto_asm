@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "auto-asm"
+version = "0.1.0"
+description = "Plataforma de ASM autocontida: banco canônico SQLite, observações append-only, histórico SCD2 e diff entre rodadas."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Uso interno" }
+dependencies = []   # decisão de projeto: apenas biblioteca padrão
+
+[project.scripts]
+asm = "asm.cli:main"
+
+[tool.setuptools]
+packages = ["asm", "asm.collectors"]
+
+[tool.setuptools.package-data]
+asm = ["migrations/*.sql"]

@@ -1,0 +1,16 @@
+{
+  "_comment": "Escopo de teste. Preencha authorization_ref com a ROE/autorização formal. tier_max: 0=passivo, 1=leve (DNS/HTTP), 2=ativo (portscan/vuln), 3=intrusivo.",
+  "name": "exemplo",
+  "authorization_ref": "",
+  "tier_max": 1,
+  "domains": [
+    "example.com"
+  ],
+  "cidrs": [],
+  "exclude_cidrs": [],
+  "exclude_hosts": [
+    "dev-interno.example.com"
+  ],
+  "allow_derived_ips": false,
+  "notes": "Tool de laboratório. NÃO use em ativos de terceiros."
+}
