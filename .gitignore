@@ -17,6 +17,10 @@ nmap_*.xml
 # (nome + faixa de IP) que ele procura — versioná-lo seria o vazamento
 .gitleaks.toml
 
+# memória de trabalho (log de sessões, rodadas reais, lições, pendências):
+# a visão geral pública fica no AGENTS.md versionado
+DEVLOG.md
+
 # python
 __pycache__/
 *.py[cod]

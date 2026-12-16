@@ -7,9 +7,12 @@ comparar rodadas para ver como o ambiente externo mudou.
 Sem dependências além da biblioteca padrão do Python (decidido assim para rodar em
 ambiente isolado/air-gapped, sem `pip install`).
 
-> **Documentação técnica e continuidade:** `AGENTS.md` é a fonte de verdade sobre
-> objetivo, decisões, invariantes, lições aprendidas e pendências. Quem for retomar o
-> projeto (humano ou agente) deve começar por lá.
+> **Documentação técnica:** `AGENTS.md` é a visão geral do projeto — objetivo,
+> arquitetura, modelo de dados, invariantes, guardrails, como rodar e como
+> estender. O histórico detalhado de desenvolvimento (decisões com medições,
+> lições aprendidas, rodadas reais, log de sessões) é memória de trabalho **não
+> publicada**: vive no arquivo local `DEVLOG.md` (`.gitignore`). Quem retomar o
+> projeto neste diretório começa pelo `DEVLOG.md` §0-bis.
 
 ## O que é / o que não é
 
@@ -101,7 +104,7 @@ em vez de o problema aparecer no meio de uma rodada.
 
 | cenário | viável? | por quê |
 |---|---|---|
-| **WSL2** | ✅ **recomendado** | é Linux: tudo funciona, incluindo a suíte de testes. Único cuidado: o NAT do WSL2 afeta o tier 2 (ver `AGENTS.md` §6.23). |
+| **WSL2** | ✅ **recomendado** | é Linux: tudo funciona, incluindo a suíte de testes. Único cuidado: o NAT do WSL2 afeta o tier 2 (ver `AGENTS.md` §4.4, invariante 18). |
 | **Windows nativo** | ⚠️ parcial | o *pipeline* roda (Python + SQLite são portáveis), mas: (a) o script de testes depende de permissão de arquivo POSIX e de executáveis **sem extensão** (as ferramentas falsas), então a suíte não roda — você perde a rede de proteção; (b) a descoberta de resolver lê `/etc/resolv.conf`, então é obrigatório definir `dnsx_resolvers` no `config.json`; (c) `dig` e `nmap` exigem instalações separadas para Windows. |
 | **Linux nativo / VPS** | ✅ | use saída externa identificada e estável para comparar rodadas (D25). |
 
