@@ -36,6 +36,17 @@ for i in range(6):
     time.sleep(1)
 '''
 
+# 8 linhas em ~4 s (> step_idle_timeout_s=3 do setUp): dura mais que o limiar de
+# ociosidade, mas produz saída o tempo todo — NÃO pode ser interrompida.
+FLUI_LENTA = '''#!/usr/bin/env python3
+import json, sys, time
+if "-version" in sys.argv or "--version" in sys.argv:
+    print("flui v1"); raise SystemExit(0)
+for i in range(8):
+    print(json.dumps({"host": f"h{i}.example.com", "n": i}), flush=True)
+    time.sleep(0.5)
+'''
+
 
 class _Coletor(Collector):
     name = "lento"
@@ -54,6 +65,17 @@ class _Coletor(Collector):
     def parse(self, ctx, result, inputs):
         for obj in result.json_lines():
             yield (f"host:{obj['host']}", "host", obj["host"], "marcador", str(obj["n"]))
+
+
+class _ColetorSemStream(_Coletor):
+    """`batch_parse=False` ⇒ o template passa `on_lines=None` (caso de nmap, nmap_sweep,
+    wildcard e do ptr_lookup com run() próprio): a fila de observação fica VAZIA para
+    sempre. Medido na rodada 2: o watchdog olhava só a fila e matou o `ptr_lookup` do
+    /16 inteiro aos 1800 s exatamente — "sem saída nova por 1800s" — com output
+    chegando até o tick de 1770 s. O progresso do PROCESSO (linhas lidas do pipe) tem
+    de contar como saída, não só o consumo da fila."""
+
+    batch_parse = False
 
 
 class WatchdogTest(unittest.TestCase):
@@ -115,6 +137,33 @@ class WatchdogTest(unittest.TestCase):
             )
         }
         self.assertEqual(len(marcadores), 6)
+
+    def test_sem_streaming_que_flui_nao_e_interrompida(self) -> None:
+        """Rodada 2: ptr_lookup do /16 morreu aos 1800 s 'sem saída nova' com output
+        fluindo. Etapa SEM streaming (fila sempre vazia) que produz saída tem de
+        sobreviver — o watchdog mede progresso do processo, não da fila."""
+        stats = _ColetorSemStream(self._script("flui_lenta", FLUI_LENTA)).run(self._ctx())
+        self.assertEqual(stats.status, "ok", stats.reason)
+        marcadores = {
+            r["value"]
+            for r in self.conn.execute(
+                "SELECT value FROM run_observations WHERE run_id = ? AND attribute = 'marcador'",
+                (self.run_id,),
+            )
+        }
+        self.assertEqual(len(marcadores), 8)
+
+    def test_sem_streaming_travada_continua_sendo_interrompida(self) -> None:
+        """O propósito original do watchdog (rodada 7: whatweb preso em SYN-SENT)
+        continua valendo para etapa sem streaming: trava REAL é interrompida."""
+        stats = _ColetorSemStream(self._script("trava_ns", TRAVA)).run(self._ctx())
+        self.assertEqual(stats.status, "stalled", stats.reason)
+        linha = self.conn.execute(
+            "SELECT status, stdout_lines FROM tool_runs WHERE run_id = ?",
+            (self.run_id,),
+        ).fetchone()
+        self.assertEqual(linha["status"], "stalled")
+        self.assertEqual(linha["stdout_lines"], 1)
 
 
 if __name__ == "__main__":

@@ -372,6 +372,7 @@ class Runner:
         proximo_aviso = start + max(5, intervalo)
         estourou = False
         pendurada = False
+        idle_real = 0.0
         # WATCHDOG DE PROGRESSO: prazo absoluto (12 h) não protege contra etapa TRAVADA — o
         # whatweb ficou 4 threads presas em SYN-SENT para um IP que engole pacote
         # (um IP do escopo; 3 hosts afetados) e não abortou o connect, apesar de
@@ -392,6 +393,13 @@ class Runner:
             lote.clear()
 
         marcas: dict[str, float] = {"ultima": start}
+        # O watchdog precisa enxergar a SAÍDA DO PROCESSO, não só a fila de observação:
+        # etapa sem streaming (`on_lines=None` — nmap, nmap_sweep, wildcard, ptr_lookup)
+        # tem a fila vazia para sempre e era morta aos `step_idle_timeout_s` mesmo
+        # produzindo saída (medido na rodada 2: ptr_lookup do /16 morreu aos 1800 s
+        # com output chegando até o tick de 1770 s). `total_linhas` é incrementado pelo
+        # dreno a cada linha lida do pipe — é o progresso real do processo.
+        linhas_vistas = 0
 
         def _consumir_fila() -> None:
             nonlocal fim_do_fluxo
@@ -421,8 +429,12 @@ class Runner:
                     estourou = True
                     proc.kill()
                     break
+                if total_linhas != linhas_vistas:
+                    linhas_vistas = total_linhas
+                    marcas["ultima"] = agora
                 if sem_progresso and agora - marcas["ultima"] > sem_progresso:
                     pendurada = True
+                    idle_real = agora - marcas["ultima"]
                     proc.kill()
                     break
                 if intervalo and agora >= proximo_aviso:
@@ -469,8 +481,8 @@ class Runner:
                 result,
                 status="stalled",
                 error=(
-                    f"etapa pendurada: sem saída nova por {int(sem_progresso)}s "
-                    f"({result.stdout_lines} linha(s) preservada(s))"
+                    f"etapa pendurada: sem saída nova por {int(idle_real)}s "
+                    f"(limite {int(sem_progresso)}s; {result.stdout_lines} linha(s) preservada(s))"
                 ),
             )
         result.exit_code = proc.returncode
