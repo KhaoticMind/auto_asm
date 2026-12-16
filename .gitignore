@@ -1,6 +1,7 @@
 # dados de execução (nunca versionar: contém evidências e achados)
 data/
 reports/
+reports-prev-*/
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm
