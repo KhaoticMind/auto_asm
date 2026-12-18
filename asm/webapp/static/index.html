@@ -42,6 +42,7 @@
 <nav class="tabs" role="tablist" aria-label="Telas">
   <button type="button" role="tab" id="tab-btn-overview" data-tab="overview" aria-selected="true" class="active">Visão geral</button>
   <button type="button" role="tab" id="tab-btn-hosts" data-tab="hosts" aria-selected="false">Ativos</button>
+  <button type="button" role="tab" id="tab-btn-achados" data-tab="achados" aria-selected="false">Achados</button>
 </nav>
 
 <main>
@@ -114,12 +115,30 @@
       </div>
     </div>
   </section>
+
+  <!-- ===================== achados ===================== -->
+  <section id="tab-achados" role="tabpanel" aria-labelledby="tab-btn-achados" hidden>
+    <div class="panel">
+      <div class="toolbar">
+        <div class="chips-sev" id="sev-chips" role="group" aria-label="Filtrar por severidade">
+          <button type="button" class="chip active" data-sev="">todas</button>
+          <button type="button" class="chip sev-alta" data-sev="alta">alta</button>
+          <button type="button" class="chip sev-media" data-sev="media">média</button>
+          <button type="button" class="chip sev-info" data-sev="info">info</button>
+        </div>
+        <span id="achados-count" class="count" aria-live="polite"></span>
+        <button type="button" id="achados-expandir" class="btn">expandir tudo</button>
+      </div>
+      <div id="achados-lista" class="achados-lista"></div>
+    </div>
+  </section>
 </main>
 
 <div id="backdrop" class="backdrop" hidden></div>
 <aside id="drawer" class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
   <div class="drawer-head">
     <h2 id="drawer-title">—</h2>
+    <button type="button" id="drawer-link" class="btn icon" aria-label="Copiar link para este dossiê" title="Copiar link para este dossiê"></button>
     <button type="button" id="drawer-close" class="btn icon" aria-label="Fechar dossiê">✕</button>
   </div>
   <div id="drawer-body" class="drawer-body"></div>

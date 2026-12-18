@@ -1,0 +1,42 @@
+"""Guarda estática do UI do webapp — roda offline, sem Flask e sem runtime JS.
+
+Prefere um teste que falhe antes do fix: em 2026-12-18 o botão "próxima página"
+da lista de ativos parou de responder porque `renderHosts` pintava o DOM mas
+NÃO sincronizava `estado.hosts.pages` com a resposta da API — o handler do
+clique comparava `page < pages` (1 < 1) e morria em silêncio, sem erro no
+console. O guard de paginação só funciona se o estado for sincronizado no
+render. Teste de fonte (estilo `test_sql_hygiene.py`): barato, offline e
+pega exatamente a regressão que aconteceu.
+"""
+import pathlib
+import re
+import unittest
+
+APP_JS = pathlib.Path(__file__).resolve().parents[1] / "asm" / "webapp" / "static" / "app.js"
+
+
+class RenderHostsPaginacaoTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.source = APP_JS.read_text(encoding="utf-8")
+
+    def test_render_hosts_sincroniza_estado_de_paginacao(self) -> None:
+        m = re.search(r"function renderHosts\(data\) \{(.*?)\n\}", self.source, re.S)
+        self.assertIsNotNone(m, "renderHosts não encontrada em app.js")
+        corpo = m.group(1)
+        for campo in ("pages", "total", "page"):
+            self.assertRegex(
+                corpo,
+                rf"estado\.hosts\.{campo}\s*=\s*data\.{campo}",
+                f"renderHosts não sincroniza estado.hosts.{campo} — o guard de "
+                "paginação do clique compara contra estado e morre em silêncio",
+            )
+
+    def test_handler_de_paginacao_atualiza_a_url(self) -> None:
+        # deep link: paginação é estado compartilhável (#/hosts?page=N)
+        self.assertRegex(self.source, r"page-next[\s\S]{0,200}escreverHash\(\)")
+        self.assertRegex(self.source, r"page-prev[\s\S]{0,200}escreverHash\(\)")
+
+
+if __name__ == "__main__":
+    unittest.main()

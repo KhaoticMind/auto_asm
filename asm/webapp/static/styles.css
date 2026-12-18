@@ -365,6 +365,52 @@ main { padding: 18px 20px 40px; max-width: 1500px; margin: 0 auto; }
   border-radius: 8px;
 }
 
+/* ---------------------------------------------------------------- achados */
+
+.chips-sev { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip {
+  background: var(--panel); border: 1px solid var(--border); color: var(--muted);
+  border-radius: 999px; padding: 4px 12px; font-size: 12px; cursor: pointer;
+  transition: color .12s, border-color .12s, background .12s;
+}
+.chip:hover { color: var(--text); border-color: var(--faint); }
+.chip.active { color: var(--text); border-color: var(--accent); background: var(--accent-dim); }
+.chip.sev-alta.active { color: var(--danger); border-color: var(--danger); background: var(--danger-dim); }
+.chip.sev-media.active { color: var(--warn); border-color: var(--warn); background: var(--warn-dim); }
+.chip.sev-info.active { color: var(--accent-2); border-color: var(--accent-2); background: var(--info-dim); }
+
+.achados-lista { display: flex; flex-direction: column; gap: 8px; }
+.achado {
+  border: 1px solid var(--border-soft); border-left: 3px solid var(--faint);
+  border-radius: 10px; background: var(--panel-2); overflow: hidden;
+}
+.achado.alta { border-left-color: var(--danger); }
+.achado.media { border-left-color: var(--warn); }
+.achado.info { border-left-color: var(--accent-2); }
+.achado-head {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  background: none; border: none; color: var(--text); font: inherit;
+  text-align: left; padding: 10px 14px; cursor: pointer;
+}
+.achado-head:hover { background: var(--bg-soft); }
+.achado-head .ponto { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex-shrink: 0; }
+.achado.alta .ponto { background: var(--danger); }
+.achado.media .ponto { background: var(--warn); }
+.achado.info .ponto { background: var(--accent-2); }
+.achado-titulo { font-weight: 650; font-size: 13.5px; flex: 1; min-width: 0; }
+.achado-total { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 13px; }
+.achado-head .seta { color: var(--faint); transition: transform .15s; font-size: 12px; }
+.achado-head[aria-expanded="true"] .seta { transform: rotate(180deg); }
+.achado-corpo { padding: 0 14px 12px 32px; }
+.achado-corpo .resumo { color: var(--muted); font-size: 12.5px; margin: 4px 0 10px; }
+.link-alvo {
+  background: none; border: none; color: var(--accent-2); cursor: pointer;
+  padding: 0; font-size: 12.5px; text-align: left; word-break: break-all; font-family: var(--mono);
+}
+.link-alvo:hover { text-decoration: underline; }
+.sql-achado { margin-top: 8px; font-size: 11px; color: var(--faint); }
+.sql-achado code { word-break: break-all; }
+
 /* ---------------------------------------------------------------- rodapé */
 
 .rodape {

@@ -7,14 +7,86 @@ const $ = (sel, raiz = document) => raiz.querySelector(sel);
 const $$ = (sel, raiz = document) => Array.from(raiz.querySelectorAll(sel));
 
 const estado = {
+  tab: "overview",
   run: null,
   overview: null,
   filters: { dns_status: [], provider: [], flag: [] },
   hosts: { q: "", status: "", provider: "", flag: "", sort: "label", dir: "asc", page: 1, size: 50, total: 0, pages: 1 },
+  achados: [],
+  achadosCarregados: false,
+  sev: "",
+  host: "",          // deep link do dossiê aberto (#/…?host=…)
   chartProv: null,
   debounce: null,
   ultimoFoco: null,
 };
+
+/* ---------------------------------------------------------------- deep links
+   A URL é o estado compartilhável: `#/TAB?run&q&status&provider&flag&sort&dir
+   &page&sev&host`. Trocar de filtro/aba/dossiê reescreve a URL (replaceState —
+   sem poluir histórico); colar um link restaura tudo (hashchange). */
+
+const ROTAS = ["overview", "hosts", "achados"];
+
+function lerHash() {
+  const bruto = location.hash.replace(/^#\/?/, "");
+  const [tab, qs] = bruto.split("?");
+  const p = new URLSearchParams(qs || "");
+  estado.tab = ROTAS.includes(tab) ? tab : "overview";
+  const run = parseInt(p.get("run") || "", 10);
+  if (run) estado.run = run;
+  const h = estado.hosts;
+  h.q = p.get("q") || "";
+  h.status = p.get("status") || "";
+  h.provider = p.get("provider") || "";
+  h.flag = p.get("flag") || "";
+  h.sort = p.get("sort") || "label";
+  h.dir = p.get("dir") === "desc" ? "desc" : "asc";
+  h.page = Math.max(1, parseInt(p.get("page") || "1", 10) || 1);
+  estado.sev = p.get("sev") || "";
+  estado.host = p.get("host") || "";
+}
+
+function paramsDaRota() {
+  const p = new URLSearchParams();
+  if (estado.run) p.set("run", estado.run);
+  if (estado.tab === "hosts") {
+    const h = estado.hosts;
+    if (h.q) p.set("q", h.q);
+    if (h.status) p.set("status", h.status);
+    if (h.provider) p.set("provider", h.provider);
+    if (h.flag) p.set("flag", h.flag);
+    if (h.sort !== "label") p.set("sort", h.sort);
+    if (h.dir !== "asc") p.set("dir", h.dir);
+    if (h.page > 1) p.set("page", h.page);
+  }
+  if (estado.tab === "achados" && estado.sev) p.set("sev", estado.sev);
+  if (estado.host) p.set("host", estado.host);
+  return p;
+}
+
+function escreverHash() {
+  const qs = paramsDaRota().toString();
+  const novo = `#/${estado.tab}${qs ? "?" + qs : ""}`;
+  if (location.hash === novo) return;
+  history.replaceState(null, "", novo);  // replaceState não dispara hashchange
+}
+
+function aplicarRotaUI() {
+  $$(".tabs button").forEach((b) => {
+    const ativa = b.dataset.tab === estado.tab;
+    b.classList.toggle("active", ativa);
+    b.setAttribute("aria-selected", String(ativa));
+  });
+  $("#tab-overview").hidden = estado.tab !== "overview";
+  $("#tab-hosts").hidden = estado.tab !== "hosts";
+  $("#tab-achados").hidden = estado.tab !== "achados";
+  $("#q").value = estado.hosts.q;
+  $("#f-status").value = estado.hosts.status;
+  $("#f-provider").value = estado.hosts.provider;
+  $("#f-flag").value = estado.hosts.flag;
+  renderChipsSev();
+}
 
 /* ---------------------------------------------------------------- helpers */
 
@@ -324,6 +396,11 @@ function flagMini(f) {
 }
 
 function renderHosts(data) {
+  // O estado é a fonte do guard de paginação: sem sincronizar aqui, o clique
+  // em "próxima" compara 1 < 1 e morre em silêncio (bug medido pelo operador).
+  estado.hosts.total = data.total;
+  estado.hosts.pages = data.pages;
+  estado.hosts.page = data.page;
   const tb = $("#tabela-hosts tbody");
   if (!data.itens.length) {
     tb.innerHTML = `<tr><td colspan="8" class="vazio">nenhum host com esses filtros</td></tr>`;
@@ -435,8 +512,12 @@ function renderDossie(d) {
     </div>`;
 }
 
-async function openDossier(key) {
+async function openDossier(key, silent) {
   const drawer = $("#drawer"), backdrop = $("#backdrop");
+  if (!silent) {
+    estado.host = key;
+    escreverHash();
+  }
   estado.ultimoFoco = document.activeElement;
   $("#drawer-body").innerHTML = `<div class="carregando">carregando dossiê</div>`;
   $("#drawer-title").textContent = key;
@@ -451,36 +532,112 @@ async function openDossier(key) {
   }
 }
 
-function closeDossier() {
+function closeDossier(silent) {
   const drawer = $("#drawer"), backdrop = $("#backdrop");
+  if (!silent) {
+    estado.host = "";
+    escreverHash();
+  }
   drawer.classList.remove("show"); backdrop.classList.remove("show");
   setTimeout(() => { drawer.hidden = true; backdrop.hidden = true; }, 220);
   if (estado.ultimoFoco && estado.ultimoFoco.focus) estado.ultimoFoco.focus();
 }
 
+/* ---------------------------------------------------------------- achados */
+
+const SEV_ROT = { alta: "alta", media: "média", info: "info" };
+const SEV_CLS = { alta: "b-danger", media: "b-warn", info: "b-info" };
+
+function renderChipsSev() {
+  $$("#sev-chips .chip").forEach((b) => {
+    b.classList.toggle("active", (b.dataset.sev || "") === estado.sev);
+  });
+}
+
+function renderAchados() {
+  const el = $("#achados-lista");
+  const visiveis = estado.achados.filter(
+    (a) => a.total > 0 && (!estado.sev || a.severidade === estado.sev)
+  );
+  const totalItens = visiveis.reduce((s, a) => s + a.total, 0);
+  $("#achados-count").textContent =
+    `${visiveis.length} tipo(s) de achado · ${fmtNum(totalItens)} item(ns) · rodada #${estado.run}`;
+  if (!visiveis.length) {
+    el.innerHTML = `<div class="vazio">nenhum achado com esses filtros para esta rodada ✓</div>`;
+    return;
+  }
+  el.innerHTML = visiveis.map((a) => `
+    <div class="achado ${esc(a.severidade)}">
+      <button type="button" class="achado-head" aria-expanded="false">
+        <span class="ponto" aria-hidden="true"></span>
+        <span class="achado-titulo">${esc(a.titulo)}</span>
+        ${badge(SEV_CLS[a.severidade] || "b-muted", SEV_ROT[a.severidade] || a.severidade)}
+        <span class="achado-total">${fmtNum(a.total)}</span>
+        <span class="seta" aria-hidden="true">▾</span>
+      </button>
+      <div class="achado-corpo" hidden>
+        <p class="resumo">${esc(a.resumo)}</p>
+        <div class="table-wrap"><table class="tabela compacta">
+          <thead><tr><th>alvo</th><th>evidência</th></tr></thead>
+          <tbody>${a.itens.map((it) => `
+            <tr>
+              <td><button type="button" class="link-alvo" data-key="${esc(it.entity_key)}" title="Abrir dossiê">${esc(it.label)}</button></td>
+              <td>${esc(it.detalhe)}</td>
+            </tr>`).join("")}</tbody>
+        </table></div>
+        ${a.total > a.itens.length ? `<div class="dim">exibindo ${a.itens.length} de ${fmtNum(a.total)}</div>` : ""}
+        <div class="sql-achado">reconferir por SQL: <code>${esc(a.sql)}</code></div>
+      </div>
+    </div>`).join("");
+
+  $$(".achado-head", el).forEach((h) => h.addEventListener("click", () => {
+    const corpo = h.nextElementSibling;
+    const aberto = !corpo.hidden;
+    corpo.hidden = aberto;
+    h.setAttribute("aria-expanded", String(!aberto));
+  }));
+  $$(".link-alvo", el).forEach((b) =>
+    b.addEventListener("click", () => openDossier(b.dataset.key)));
+}
+
+async function loadAchados() {
+  $("#achados-lista").innerHTML = `<div class="carregando">carregando achados</div>`;
+  const data = await apiGet(`/findings?run=${estado.run}`);
+  estado.achados = data.achados || [];
+  estado.achadosCarregados = true;
+  renderAchados();
+}
+
 /* ---------------------------------------------------------------- navegação */
 
 function trocarTab(nome) {
-  $$(".tabs button").forEach((b) => {
-    const ativa = b.dataset.tab === nome;
-    b.classList.toggle("active", ativa);
-    b.setAttribute("aria-selected", String(ativa));
-  });
-  $("#tab-overview").hidden = nome !== "overview";
-  $("#tab-hosts").hidden = nome !== "hosts";
+  estado.tab = nome;
+  aplicarRotaUI();
+  escreverHash();
   if (nome === "hosts" && !estado.hostsCarregados) {
     estado.hostsCarregados = true;
     loadHosts().catch((e) => banner(`falha ao carregar ativos: ${e.message}`));
+  }
+  if (nome === "achados") {
+    if (!estado.achadosCarregados) {
+      loadAchados().catch((e) => banner(`falha ao carregar achados: ${e.message}`));
+    } else {
+      renderAchados();
+    }
   }
 }
 
 async function trocarRun(novoRun) {
   estado.run = novoRun;
   estado.hosts.page = 1;
+  estado.achadosCarregados = false;
   banner(null);
+  escreverHash();
   try {
     await Promise.all([loadOverview(), loadFilters()]);
-    if (estado.hostsCarregados) await loadHosts();
+    aplicarRotaUI();
+    if (estado.tab === "hosts" && estado.hostsCarregados) await loadHosts();
+    if (estado.tab === "achados") await loadAchados();
   } catch (e) {
     banner(`falha ao carregar rodada #${novoRun}: ${e.message}`);
   }
@@ -496,6 +653,7 @@ function bindEvents() {
     estado.debounce = setTimeout(() => {
       estado.hosts.q = ev.target.value.trim();
       estado.hosts.page = 1;
+      escreverHash();
       loadHosts().catch((e) => banner(`falha: ${e.message}`));
     }, 250);
   });
@@ -504,6 +662,7 @@ function bindEvents() {
     $(sel).addEventListener("change", (ev) => {
       estado.hosts[chave] = ev.target.value;
       estado.hosts.page = 1;
+      escreverHash();
       loadHosts().catch((e) => banner(`falha: ${e.message}`));
     });
   }
@@ -512,11 +671,27 @@ function bindEvents() {
     const s = th.dataset.sort;
     if (estado.hosts.sort === s) estado.hosts.dir = estado.hosts.dir === "asc" ? "desc" : "asc";
     else { estado.hosts.sort = s; estado.hosts.dir = "asc"; }
+    escreverHash();
     loadHosts().catch((e) => banner(`falha: ${e.message}`));
   }));
 
-  $("#page-prev").addEventListener("click", () => { if (estado.hosts.page > 1) { estado.hosts.page--; loadHosts().catch((e) => banner(`falha: ${e.message}`)); } });
-  $("#page-next").addEventListener("click", () => { if (estado.hosts.page < estado.hosts.pages) { estado.hosts.page++; loadHosts().catch((e) => banner(`falha: ${e.message}`)); } });
+  $("#page-prev").addEventListener("click", () => { if (estado.hosts.page > 1) { estado.hosts.page--; escreverHash(); loadHosts().catch((e) => banner(`falha: ${e.message}`)); } });
+  $("#page-next").addEventListener("click", () => { if (estado.hosts.page < estado.hosts.pages) { estado.hosts.page++; escreverHash(); loadHosts().catch((e) => banner(`falha: ${e.message}`)); } });
+
+  $$("#sev-chips .chip").forEach((b) => b.addEventListener("click", () => {
+    estado.sev = b.dataset.sev || "";
+    renderChipsSev();
+    renderAchados();
+    escreverHash();
+  }));
+
+  $("#achados-expandir").addEventListener("click", () => {
+    const corpos = $$(".achado-corpo");
+    const abrir = corpos.some((c) => c.hidden);
+    corpos.forEach((c) => { c.hidden = !abrir; });
+    $$(".achado-head").forEach((h) => h.setAttribute("aria-expanded", String(abrir)));
+    $("#achados-expandir").textContent = abrir ? "recolher tudo" : "expandir tudo";
+  });
 
   $("#tabela-hosts tbody").addEventListener("click", (ev) => {
     const tr = ev.target.closest("tr[data-key]");
@@ -528,8 +703,8 @@ function bindEvents() {
     if (tr) { ev.preventDefault(); openDossier(tr.dataset.key); }
   });
 
-  $("#drawer-close").addEventListener("click", closeDossier);
-  $("#backdrop").addEventListener("click", closeDossier);
+  $("#drawer-close").addEventListener("click", () => closeDossier());
+  $("#backdrop").addEventListener("click", () => closeDossier());
 
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && !$("#drawer").hidden) { closeDossier(); return; }
@@ -550,6 +725,43 @@ function bindEvents() {
     document.documentElement.setAttribute("data-theme", ev.matches ? "light" : "dark");
     pintaToggle();
     if (estado.overview) renderProvedores(estado.overview.provedores);
+  });
+
+  // colar/editar um link restaura estado (deep link entra pela URL)
+  window.addEventListener("hashchange", () => {
+    const tabAntes = estado.tab;
+    const runAntes = estado.run;
+    lerHash();
+    aplicarRotaUI();
+    if (estado.run !== runAntes) { trocarRun(estado.run); return; }
+    if (estado.tab !== tabAntes) { trocarTab(estado.tab); return; }
+    if (estado.tab === "hosts" && estado.hostsCarregados) {
+      loadHosts().catch((e) => banner(`falha: ${e.message}`));
+    }
+    if (estado.tab === "achados") {
+      if (!estado.achadosCarregados) loadAchados().catch((e) => banner(`falha: ${e.message}`));
+      else renderAchados();
+    }
+    const drawerAberto = !$("#drawer").hidden;
+    if (estado.host && !drawerAberto) openDossier(estado.host, true);
+    if (!estado.host && drawerAberto) closeDossier(true);
+  });
+}
+
+const SVG_LINK = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>';
+
+function pintaLinkBotao() {
+  $("#drawer-link").innerHTML = SVG_LINK;
+  $("#drawer-link").addEventListener("click", async () => {
+    const btn = $("#drawer-link");
+    const titulo = btn.title;
+    try {
+      await navigator.clipboard.writeText(location.href);
+      btn.title = "Link copiado ✓";
+      setTimeout(() => { btn.title = titulo; }, 1600);
+    } catch (e) {
+      btn.title = `Não deu para copiar (${e.message})`;
+    }
   });
 }
 
@@ -582,6 +794,8 @@ function alternarTema() {
 async function init() {
   bindEvents();
   pintaToggle();
+  pintaLinkBotao();
+  lerHash();  // deep link manda no estado inicial
   try {
     const { rodadas } = await apiGet("/rounds");
     const sel = $("#run-select");
@@ -593,10 +807,22 @@ async function init() {
     sel.innerHTML = rodadas.map((r) =>
       `<option value="${r.id}">#${r.id} · ${esc(r.status)}${r.observations ? ` · ${fmtNum(r.observations)} obs` : ""} · ${fmtData(r.started_at)}</option>`
     ).join("");
-    const primeira = rodadas.find((r) => ["done", "done_with_errors"].includes(r.status) && r.observations > 0) || rodadas[0];
-    sel.value = String(primeira.id);
-    estado.run = primeira.id;
+    if (!rodadas.some((r) => r.id === estado.run)) {
+      const primeira =
+        rodadas.find((r) => ["done", "done_with_errors"].includes(r.status) && r.observations > 0) ||
+        rodadas[0];
+      estado.run = primeira.id;
+    }
+    sel.value = String(estado.run);
     await Promise.all([loadOverview(), loadFilters()]);
+    aplicarRotaUI();
+    escreverHash();
+    if (estado.tab === "hosts") {
+      estado.hostsCarregados = true;
+      await loadHosts();
+    }
+    if (estado.tab === "achados") await loadAchados();
+    if (estado.host) openDossier(estado.host, true);
   } catch (e) {
     banner(`falha ao carregar: ${e.message}`);
   }

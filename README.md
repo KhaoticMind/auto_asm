@@ -146,10 +146,12 @@ python -m asm export --run 2 --out rodada-2.sqlite3
 
 Uma view **somente-leitura** do banco canônico para explorar a superfície de ataque
 medida: visão geral (postura da rodada, alertas do que exige ação, distribuição por
-provedor/ASN, etapas de coleta e cobertura) e ativos (tabela filtrável com **dossiê
+provedor/ASN, etapas de coleta e cobertura), ativos (tabela filtrável com **dossiê
 por host**: DNS, HTTP, TLS, endpoints, fingerprint, histórico de vigência e a
-proveniência de cada fato). Todo número da tela é reconferível por SQL — o
-relatório e a UI leem o mesmo banco.
+proveniência de cada fato) e **achados** (lista priorizada com drill-down: alvo,
+evidência e SQL de reconferência — cada alvo abre o dossiê). A URL carrega o estado
+(deep links): aba, rodada, filtros e dossiê aberto são compartilháveis. Todo número
+da tela é reconferível por SQL — o relatório e a UI leem o mesmo banco.
 
 A interface é uma **camada opcional**: o núcleo continua sem dependências externas.
 Ela usa o Flask de um **venv local** no projeto (nada é instalado no sistema):

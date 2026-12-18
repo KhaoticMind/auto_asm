@@ -8,8 +8,9 @@ conexão é aberta com ``mode=ro`` (``asm.webapp.open_readonly``).
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Sequence
 
 from flask import Blueprint, abort, current_app, g, jsonify, request
 
@@ -170,6 +171,199 @@ def _like_escape(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+_MAX_ITENS_ACHADO = 60
+
+
+def _pivo(store: Store, run_id: int, etype: str, attrs: Sequence[str]) -> dict[str, dict]:
+    """{entity_key: {"label": ..., "v": {atributo: [valores]}}} — um passe por tipo."""
+    placeholders = ",".join("?" * len(attrs))
+    host: dict[str, dict] = {}
+    for r in store.conn.execute(
+        "SELECT e.entity_key, e.label, o.attribute, o.value "
+        "FROM run_observations o JOIN entities e ON e.entity_key = o.entity_key "
+        "WHERE o.run_id = ? AND e.entity_type = ? AND e.exclusion_reason IS NULL "
+        "  AND o.attribute IN ({})".format(placeholders),
+        (run_id, etype, *attrs),
+    ):
+        d = host.setdefault(r["entity_key"], {"label": r["label"], "v": {}})
+        d["v"].setdefault(r["attribute"], []).append(r["value"])
+    return host
+
+
+def _achados(store: Store, run_id: int) -> list[dict[str, Any]]:
+    """Achados da superfície de ataque, estruturados (tela 4 do app web).
+
+    Cada tipo traz severidade, resumo do que foi medido, SQL de reconferência
+    (invariante 10) e itens com `entity_key` — o deep link para o dossiê.
+    A visão geral deriva os SEUS alertas daqui: alerta e achado não podem
+    divergir.
+    """
+    agora = datetime.now(timezone.utc)
+    out: list[dict[str, Any]] = []
+
+    def add(tipo: str, severidade: str, titulo: str, resumo: str, sql: str,
+            itens: list[dict]) -> None:
+        out.append({
+            "tipo": tipo, "severidade": severidade, "titulo": titulo,
+            "resumo": resumo, "sql": sql, "total": len(itens),
+            "itens": itens[:_MAX_ITENS_ACHADO],
+        })
+
+    # ---- IP interno exposto em DNS público (maior prioridade, §9)
+    pivot = _pivo(store, run_id, "host", ("internal_ip", "flag", "ua_gate_verdict",
+                                          "fingerprint_service_kind",
+                                          "fingerprint_service_kind_confidence"))
+    itens = []
+    for key, d in sorted(pivot.items()):
+        ips = d["v"].get("internal_ip") or []
+        if ips or "internal_ip" in (d["v"].get("flag") or []):
+            itens.append({"label": d["label"], "entity_key": key,
+                          "detalhe": ", ".join(ips) or "flag internal_ip"})
+    add("ip_interno_exposto", "alta", "IP interno exposto em DNS público",
+        "Registros A resolvendo para faixas não roteáveis (RFC1918/CGNAT/ULA): "
+        "topologia interna vazando por DNS público.",
+        "SELECT value FROM run_observations WHERE run_id=? AND attribute='internal_ip'",
+        itens)
+
+    # ---- certificados por vencimento (derivado na hora, invariante 15)
+    certs = _pivo(store, run_id, "host", ("tls_not_after", "tls_issuer_cn"))
+    buckets: dict[str, list[dict]] = {"vencido": [], "30": [], "90": []}
+    for key, d in sorted(certs.items()):
+        not_after = (d["v"].get("tls_not_after") or [""])[0]
+        dias = _days_until(not_after, agora)
+        if dias is None:
+            continue
+        emissor = (d["v"].get("tls_issuer_cn") or ["?"])[0]
+        item = {"label": d["label"], "entity_key": key,
+                "detalhe": f"validade {not_after[:10]} ({dias:+d} d) · {emissor}"}
+        if dias < 0:
+            buckets["vencido"].append(item)
+        elif dias <= 30:
+            buckets["30"].append(item)
+        elif dias <= 90:
+            buckets["90"].append(item)
+    sql_cert = ("SELECT value FROM run_observations WHERE run_id=? "
+                "AND attribute='tls_not_after'  (derivar dias na hora)")
+    add("cert_vencido", "alta", "Certificados TLS vencidos",
+        "Certificado expirado: clientes rejeitam a conexão (ou aceitam risco).",
+        sql_cert, buckets["vencido"])
+    add("cert_vencendo_30d", "alta", "Certificados TLS vencendo em até 30 dias",
+        "Janela crítica de renovação.", sql_cert, buckets["30"])
+    add("cert_vencendo_90d", "media", "Certificados TLS vencendo em até 90 dias",
+        "Planejar renovação.", sql_cert, buckets["90"])
+
+    # ---- portas sensíveis (tier 2; vazio enquanto não há varredura)
+    servis = list(store.conn.execute(
+        "SELECT DISTINCT e.entity_key, e.label FROM entities e "
+        "JOIN run_observations o ON o.entity_key = e.entity_key "
+        "WHERE o.run_id = ? AND e.entity_type = 'service' AND e.exclusion_reason IS NULL",
+        (run_id,),
+    ))
+    itens = []
+    for s in servis:
+        try:
+            porta = int(s["entity_key"].split(":")[2].split("/")[0])
+        except (IndexError, ValueError):
+            continue
+        rotulo = sensitive_label(porta)
+        if rotulo:
+            itens.append({"label": s["label"], "entity_key": s["entity_key"],
+                          "detalhe": f"porta {porta}/tcp — {rotulo}"})
+    add("porta_sensivel", "alta", "Porta sensível aberta em serviço do escopo",
+        "Serviço do catálogo sensível (asm/ports.py) medido aberto na rodada.",
+        "entidades service com porta em SENSITIVE_PORTS", itens)
+
+    # ---- CNAME dangling (candidato a takeover): nome aponta, nada resolve
+    pivot = _pivo(store, run_id, "host", ("cname", "a", "aaaa"))
+    itens = []
+    for key, d in sorted(pivot.items()):
+        cnames = d["v"].get("cname") or []
+        if cnames and not (d["v"].get("a") or d["v"].get("aaaa")):
+            itens.append({"label": d["label"], "entity_key": key,
+                          "detalhe": "→ " + ", ".join(cnames)})
+    add("cname_dangling", "media", "CNAME sem resolução (candidato a takeover)",
+        "Nome aponta para recurso de nuvem que não responde: se o recurso foi "
+        "liberado, terceiros podem reivindicá-lo.",
+        "host com cname sem a/aaaa na rodada", itens)
+
+    # ---- fingerprint: acesso remoto e staging (inferência por nome — confiança vai no detalhe)
+    for tipo, kind, sev, titulo, resumo in (
+        ("acesso_remoto_vpn", "acesso remoto / VPN", "media",
+         "Acesso remoto/VPN inferido no inventário",
+         "Nome atribuído a acesso remoto (inferência de nomenclatura; confiança gravada): confirmar se deve estar público."),
+        ("nomes_staging", "homologação / teste", "media",
+         "Nomes de homologação/teste na superfície pública",
+         "Ambientes de não-produção respondendo na Internet: superfície de ataque sem o controle de produção."),
+    ):
+        itens = []
+        fp = _pivo(store, run_id, "host",
+                   ("fingerprint_service_kind", "fingerprint_service_kind_confidence"))
+        for key, d in sorted(fp.items()):
+            kinds = d["v"].get("fingerprint_service_kind") or []
+            if kind in kinds:
+                conf = (d["v"].get("fingerprint_service_kind_confidence") or ["?"])[0]
+                itens.append({"label": d["label"], "entity_key": key,
+                              "detalhe": f"fingerprint: {kind} (confiança {conf})"})
+        add(tipo, sev, titulo, resumo,
+            "attribute='fingerprint_service_kind' (derivação annotate, regras v1)", itens)
+
+    # ---- security.txt expirado (RFC 9116)
+    itens = []
+    for key, d in sorted(_pivo(store, run_id, "endpoint",
+                               ("flag",)).items()):
+        if "security_txt_expirado" in (d["v"].get("flag") or []):
+            itens.append({"label": d["label"], "entity_key": key,
+                          "detalhe": "flag security_txt_expirado"})
+    add("security_txt_expirado", "media", "security.txt expirado",
+        "Contato de segurança fora da data declarada (RFC 9116).",
+        "flag='security_txt_expirado' na camada endpoint:", itens)
+
+    # ---- postura de e-mail e DNSSEC por zona
+    dominios = _pivo(store, run_id, "domain", ("txt", "dnssec_status", "caa"))
+    itens = []
+    for key, d in sorted(dominios.items()):
+        txt = " ".join(d["v"].get("txt") or [])
+        if "v=dmarc1" in txt.lower():
+            m = re.search(r"[;:\s]p\s*=\s*([a-z]+)", txt, re.I)
+            p = (m.group(1) if m else "?").lower()
+            if p != "reject":
+                itens.append({"label": d["label"], "entity_key": key,
+                              "detalhe": f"DMARC p={p} (não 'reject')"})
+    add("dmarc_fraco", "media", "Política DMARC permissiva",
+        "p != reject: spoofing do domínio continua entregável por política.",
+        "txt do domain com v=DMARC1 e p=", itens)
+
+    itens = [
+        {"label": d["label"], "entity_key": key, "detalhe": "sem registro CAA"}
+        for key, d in sorted(dominios.items()) if not (d["v"].get("caa") or [])
+    ]
+    add("caa_ausente", "info", "Zona sem registro CAA",
+        "Qualquer CA pode emitir para o domínio (postura, não falha ativa).",
+        "attribute='caa' ausente por domain na rodada", itens)
+
+    itens = [
+        {"label": d["label"], "entity_key": key,
+         "detalhe": f"dnssec_status={(d['v'].get('dnssec_status') or ['?'])[0]}"}
+        for key, d in sorted(dominios.items()) if d["v"].get("dnssec_status")
+    ]
+    add("dnssec_postura", "info", "Postura DNSSEC das zonas",
+        "black_lies/nsec3: zona não enumerável por desenho (D79) — fato de postura.",
+        "attribute='dnssec_status' por domain", itens)
+
+    # ---- hosts visíveis só a navegador
+    itens = []
+    for key, d in sorted(pivot.items()):
+        if "ua_restricted" in (d["v"].get("flag") or []):
+            itens.append({"label": d["label"], "entity_key": key,
+                          "detalhe": "restrito ao cliente: tecnologia medida atrás do filtro"})
+    add("ua_restrito", "info", "Hosts visíveis só a navegador",
+        "Nosso UA foi negado e o navegador vê (gate de identidade, D62): a medição "
+        "desses hosts com UA identificado é incompleta.",
+        "flag='ua_restricted' na rodada", itens)
+
+    return out
+
+
 # ---------------------------------------------------------------- rounds
 
 @api.get("/rounds")
@@ -240,84 +434,16 @@ def overview() -> Any:
         )
     }
 
-    # ---- alertas (o que o analista precisa ver primeiro)
-    alertas: list[dict[str, Any]] = []
-
-    internos = [r["label"] for r in store.conn.execute(
-        "SELECT DISTINCT e.label FROM run_observations o "
-        "JOIN entities e ON e.entity_key = o.entity_key "
-        "WHERE o.run_id = ? AND e.entity_type = 'host' AND e.exclusion_reason IS NULL "
-        "AND ((o.attribute = 'flag' AND o.value = 'internal_ip') OR o.attribute = 'internal_ip') "
-        "ORDER BY e.label",
-        (run_id,),
-    )]
-    if internos:
-        alertas.append({
-            "tipo": "ip_interno_exposto",
-            "severidade": "alta",
-            "titulo": "IP interno exposto em DNS público",
-            "contagem": len(internos),
-            "exemplos": internos[:8],
-            "sql": "attribute IN ('internal_ip') OU flag='internal_ip' na rodada",
-        })
-
-    vencidos = certs.get("expired") or []
-    if vencidos:
-        alertas.append({
-            "tipo": "cert_vencido",
-            "severidade": "alta",
-            "titulo": "Certificados TLS vencidos",
-            "contagem": len(vencidos),
-            "exemplos": [f"{lab} (venceu há {-d} d)" for lab, _na, d, _iss in vencidos[:8]],
-            "sql": "tls_not_after derivado na hora (invariante 15)",
-        })
-    proximos = (certs.get("expiring") or {}).get(30) or []
-    if proximos:
-        alertas.append({
-            "tipo": "cert_vencendo_30d",
-            "severidade": "alta",
-            "titulo": "Certificados TLS vencendo em até 30 dias",
-            "contagem": len(proximos),
-            "exemplos": [f"{lab} ({d} d)" for lab, _na, d, _iss in proximos[:8]],
-            "sql": "tls_not_after derivado na hora (invariante 15)",
-        })
-    medio = (certs.get("expiring") or {}).get(90) or []
-    if medio:
-        alertas.append({
-            "tipo": "cert_vencendo_90d",
-            "severidade": "media",
-            "titulo": "Certificados TLS vencendo em até 90 dias",
-            "contagem": len(medio),
-            "exemplos": [f"{lab} ({d} d)" for lab, _na, d, _iss in medio[:8]],
-            "sql": "tls_not_after derivado na hora (invariante 15)",
-        })
-
-    # portas sensíveis em serviços da rodada (tier 2; vazio hoje, correto)
-    servis = list(store.conn.execute(
-        "SELECT DISTINCT e.entity_key, e.label FROM entities e "
-        "JOIN run_observations o ON o.entity_key = e.entity_key "
-        "WHERE o.run_id = ? AND e.entity_type = 'service' AND e.exclusion_reason IS NULL",
-        (run_id,),
-    ))
-    sensiveis: list[str] = []
-    for s in servis:
-        partes = s["entity_key"].split(":")
-        try:
-            porta = int(partes[2].split("/")[0])
-        except (IndexError, ValueError):
-            continue
-        rotulo = sensitive_label(porta)
-        if rotulo:
-            sensiveis.append(f"{s['label']} ({rotulo})")
-    if sensiveis:
-        alertas.append({
-            "tipo": "porta_sensivel",
-            "severidade": "alta",
-            "titulo": "Porta sensível aberta em serviço do escopo",
-            "contagem": len(sensiveis),
-            "exemplos": sensiveis[:8],
-            "sql": "asm/ports.py SENSITIVE_PORTS sobre entidades service",
-        })
+    # ---- alertas = RESUMO dos achados: alerta e achado não podem divergir
+    alertas: list[dict[str, Any]] = [
+        {
+            "tipo": a["tipo"], "severidade": a["severidade"], "titulo": a["titulo"],
+            "contagem": a["total"],
+            "exemplos": [i["label"] for i in a["itens"][:8]],
+            "sql": a["sql"],
+        }
+        for a in _achados(store, run_id) if a["total"]
+    ]
 
     # passos incompletos da rodada (contados, nunca escondidos)
     etapas = store.tool_runs_aggregated(run_id)
@@ -333,25 +459,6 @@ def overview() -> Any:
             "contagem": len(incompletos),
             "exemplos": [f"{i['step']}: {i['status']} {i['erro']}".strip() for i in incompletos[:8]],
             "sql": "tool_runs agregado por etapa (D81)",
-        })
-
-    # postura DNSSEC das zonas (fato de postura, D79)
-    dnssec = [
-        f"{r['label']}={r['v']}" for r in store.conn.execute(
-            "SELECT e.label, o.value AS v FROM run_observations o "
-            "JOIN entities e ON e.entity_key = o.entity_key "
-            "WHERE o.run_id = ? AND o.attribute = 'dnssec_status' AND e.entity_type = 'domain'",
-            (run_id,),
-        )
-    ]
-    if dnssec:
-        alertas.append({
-            "tipo": "dnssec",
-            "severidade": "info",
-            "titulo": "Postura DNSSEC das zonas",
-            "contagem": len(dnssec),
-            "exemplos": dnssec[:8],
-            "sql": "dnssec_status por domínio (D79)",
         })
 
     # ---- distribuição por provedor (mesma query do relatório)
@@ -401,6 +508,14 @@ def overview() -> Any:
         ],
         "gerado_em": now.isoformat(timespec="seconds"),
     })
+
+
+@api.get("/findings")
+def findings() -> Any:
+    """Achados estruturados (tela 4): os MESMO dados que alimentam os alertas."""
+    store = _store()
+    run_id = _resolve_run(store)
+    return jsonify({"run": run_id, "achados": _achados(store, run_id)})
 
 
 # ---------------------------------------------------------------- ativos

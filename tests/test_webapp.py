@@ -88,6 +88,9 @@ class _Base(unittest.TestCase):
         obs(self.run_id, "host:c.exemplo.com", "host", "internal_ip", "10.0.0.5")
         obs(self.run_id, "host:c.exemplo.com", "host", "flag", "internal_ip")
         obs(self.run_id, "host:c.exemplo.com", "host", "provider", "aws", label="c.exemplo.com")
+        # host com CNAME sem resolução (candidato a dangling / takeover)
+        obs(self.run_id, "host:d.exemplo.com", "host", "dns_status", "NOERROR", label="d.exemplo.com", tool_run_id=tr)
+        obs(self.run_id, "host:d.exemplo.com", "host", "cname", "cdn-fantasma.exemplo.net", tool_run_id=tr)
         # endpoint do host A
         obs(self.run_id, "endpoint:a.exemplo.com/admin", "endpoint", "endpoint_kind", "aplicacao", label="a.exemplo.com/admin")
         obs(self.run_id, "endpoint:a.exemplo.com/admin", "endpoint", "http_status", "200")
@@ -112,10 +115,10 @@ class WebappApiTest(_Base):
         data = r.get_json()
         self.assertEqual(data["run"]["id"], self.run_id)
         self.assertEqual(data["run"]["meta"]["vantage"], "VANTAGE-TESTE")
-        self.assertEqual(data["counts"]["hosts"], 3)
-        self.assertEqual(data["counts"]["resolvidos"], 2)
+        self.assertEqual(data["counts"]["hosts"], 4)
+        self.assertEqual(data["counts"]["resolvidos"], 3)
         self.assertEqual(data["counts"]["endpoints"], 1)
-        self.assertEqual(data["dns_status"]["NOERROR"], 2)
+        self.assertEqual(data["dns_status"]["NOERROR"], 3)
         self.assertEqual(data["dns_status"]["NXDOMAIN"], 1)
         tipos = {a["tipo"]: a for a in data["alertas"]}
         self.assertIn("ip_interno_exposto", tipos)
@@ -128,9 +131,12 @@ class WebappApiTest(_Base):
         r = self.client.get("/api/hosts")
         self.assertEqual(r.status_code, 200)
         data = r.get_json()
-        self.assertEqual(data["total"], 3)
+        self.assertEqual(data["total"], 4)
         rotulos = {i["label"] for i in data["itens"]}
-        self.assertEqual(rotulos, {"a.exemplo.com", "b.exemplo.com", "c.exemplo.com"})
+        self.assertEqual(
+            rotulos,
+            {"a.exemplo.com", "b.exemplo.com", "c.exemplo.com", "d.exemplo.com"},
+        )
 
         data = self.client.get("/api/hosts?flag=internal_ip").get_json()
         self.assertEqual(data["total"], 1)
@@ -143,7 +149,7 @@ class WebappApiTest(_Base):
         self.assertEqual(data["total"], 2)
 
         data = self.client.get("/api/hosts?status=NOERROR").get_json()
-        self.assertEqual(data["total"], 2)
+        self.assertEqual(data["total"], 3)
 
         data = self.client.get("/api/hosts?size=10&page=1").get_json()
         self.assertEqual(data["pages"], 1)
@@ -186,6 +192,38 @@ class WebappApiTest(_Base):
                 )
         finally:
             conn.close()
+
+    def test_findings(self) -> None:
+        """Tela 4: achados estruturados com deep link (entity_key) e SQL."""
+        data = self.client.get("/api/findings").get_json()
+        self.assertEqual(data["run"], self.run_id)
+        por_tipo = {a["tipo"]: a for a in data["achados"]}
+
+        interno = por_tipo["ip_interno_exposto"]
+        self.assertEqual(interno["severidade"], "alta")
+        self.assertEqual(interno["total"], 1)
+        item = interno["itens"][0]
+        self.assertEqual(item["entity_key"], "host:c.exemplo.com")
+        self.assertIn("10.0.0.5", item["detalhe"])
+
+        dangling = por_tipo["cname_dangling"]
+        self.assertEqual(dangling["total"], 1)
+        self.assertEqual(dangling["itens"][0]["entity_key"], "host:d.exemplo.com")
+
+        self.assertGreaterEqual(por_tipo["cert_vencendo_30d"]["total"], 1)
+        for a in data["achados"]:
+            self.assertIn(a["severidade"], ("alta", "media", "info"))
+            self.assertTrue(a["sql"], f"achado sem SQL de reconferência: {a['tipo']}")
+
+    def test_alertas_coincide_com_findings(self) -> None:
+        """Alerta da visão geral é RESUMO do achado — não podem divergir."""
+        ov = self.client.get("/api/overview").get_json()
+        fd = self.client.get("/api/findings").get_json()
+        por_tipo = {a["tipo"]: a["total"] for a in fd["achados"]}
+        for al in ov["alertas"]:
+            if al["tipo"] == "passo_incompleto":
+                continue  # medição, não superfície
+            self.assertEqual(al["contagem"], por_tipo.get(al["tipo"], 0), al["tipo"])
 
     def test_index_serve_html(self) -> None:
         r = self.client.get("/")
