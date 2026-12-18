@@ -23,7 +23,7 @@ Tiers 0–2 implementados e validados em rodadas reais: descoberta passiva
 motores, crawl com **fila justa por aplicação**, caminhos conhecidos verificados
 por assinatura de conteúdo, varredura de portas por blocos com gate de TCP,
 PTR/DNSSEC, nuclei dirigido por workflow e relatório + diff auditáveis.
-Suíte offline: **369 testes** verdes (a API do app web roda no venv; no python do
+Suíte offline: **370 testes** verdes (a API do app web roda no venv; no python do
 sistema, 6 pulam com aviso). Estado detalhado, números do banco e
 pendências: `DEVLOG.md` (§0-bis, §2, §10).
 

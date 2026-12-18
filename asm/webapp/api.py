@@ -7,12 +7,14 @@ conexão é aberta com ``mode=ro`` (``asm.webapp.open_readonly``).
 
 from __future__ import annotations
 
+import csv
+import io
 import logging
 import re
 from datetime import datetime, timezone
 from typing import Any, Sequence
 
-from flask import Blueprint, abort, current_app, g, jsonify, request
+from flask import Blueprint, Response, abort, current_app, g, jsonify, request
 
 from asm.ports import sensitive_label
 from asm.report import certificate_summary
@@ -544,21 +546,19 @@ def _host_fatos(store: Store, run_id: int) -> dict[str, dict[str, Any]]:
     return host
 
 
-@api.get("/hosts")
-def hosts() -> Any:
-    store = _store()
-    run_id = _resolve_run(store)
-    q = (request.args.get("q") or "").strip().lower()
-    status = request.args.get("status") or ""
-    provider = request.args.get("provider") or ""
-    flag = request.args.get("flag") or ""
-    sort = request.args.get("sort") or "label"
-    reverse = request.args.get("dir") == "desc"
-    try:
-        page = max(1, int(request.args.get("page", 1)))
-        size = min(200, max(10, int(request.args.get("size", 50))))
-    except ValueError:
-        abort(400, description="page/size devem ser inteiros")
+def _hosts_filtrados(store: Store, run_id: int, args) -> list[dict[str, Any]]:
+    """Linhas de ativos com os filtros/ordenação da tela — fonte única de
+    `/hosts` (paginado) e `/hosts.csv` (exportação): o que se vê é o que se
+    exporta, sem uma segunda implementação de filtro para divergir.
+
+    `args` é qualquer objeto com `.get` (o `request.args` do Flask).
+    """
+    q = (args.get("q") or "").strip().lower()
+    status = args.get("status") or ""
+    provider = args.get("provider") or ""
+    flag = args.get("flag") or ""
+    sort = args.get("sort") or "label"
+    reverse = args.get("dir") == "desc"
 
     itens = []
     for entry in _host_fatos(store, run_id).values():
@@ -571,7 +571,7 @@ def hosts() -> Any:
             continue
         if flag and flag not in (entry.get("flag") or []):
             continue
-        row = {
+        itens.append({
             "key": entry["key"],
             "label": entry["label"],
             "dns_status": dns_status,
@@ -590,8 +590,7 @@ def hosts() -> Any:
             "ua_gate_verdict": entry.get("ua_gate_verdict", ""),
             "first_seen_run": entry["first_seen_run"],
             "last_seen_run": entry["last_seen_run"],
-        }
-        itens.append(row)
+        })
 
     chaves = {
         "label": lambda h: h["label"],
@@ -601,7 +600,71 @@ def hosts() -> Any:
     }
     keyfn = chaves.get(sort, chaves["label"])
     itens.sort(key=keyfn, reverse=reverse)
+    return itens
 
+
+# Colunas da exportação CSV: (cabeçalho pt-BR, chave da linha). Multivalorados
+# (a, aaaa, cname, flags) saem unidos por vírgula; o delimitador é `;` porque
+# é o padrão do Excel pt-BR (com `,` o arquivo abriria numa coluna só).
+_CSV_COLUNAS = (
+    ("chave", "key"),
+    ("rotulo", "label"),
+    ("status_dns", "dns_status"),
+    ("a", "a"),
+    ("aaaa", "aaaa"),
+    ("cname", "cname"),
+    ("cdn", "cdn"),
+    ("provedor", "provider"),
+    ("asn_org", "asn_org"),
+    ("flags", "flags"),
+    ("http_status", "http_status"),
+    ("http_titulo", "http_title"),
+    ("tls_validade", "tls_not_after"),
+    ("tls_dias", "tls_days"),
+    ("ua_gate", "ua_gate_verdict"),
+    ("primeira_rodada", "first_seen_run"),
+    ("ultima_rodada", "last_seen_run"),
+)
+
+
+@api.get("/hosts.csv")
+def hosts_csv() -> Response:
+    """Exportação da tela de ativos: TODAS as linhas com os filtros ativos
+    (não só a página visível). Mesma função de filtro do endpoint JSON.
+    """
+    store = _store()
+    run_id = _resolve_run(store)
+    itens = _hosts_filtrados(store, run_id, request.args)
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, delimiter=";", lineterminator="\r\n")
+    writer.writerow([cab for cab, _ in _CSV_COLUNAS])
+    for h in itens:
+        writer.writerow([
+            ",".join(str(v) for v in h[chave]) if isinstance(h[chave], list)
+            else ("" if h[chave] is None else str(h[chave]))
+            for _, chave in _CSV_COLUNAS
+        ])
+    # BOM: sem ele o Excel pt-BR lê o UTF-8 como ANSI e quebra acentos
+    dados = "\ufeff" + buf.getvalue()
+
+    resp = Response(dados, status=200)
+    resp.headers["Content-Type"] = "text/csv; charset=utf-8"
+    resp.headers["Content-Disposition"] = f'attachment; filename="ativos-rodada-{run_id}.csv"'
+    return resp
+
+
+@api.get("/hosts")
+def hosts() -> Any:
+    store = _store()
+    run_id = _resolve_run(store)
+    try:
+        page = max(1, int(request.args.get("page", 1)))
+        size = min(200, max(10, int(request.args.get("size", 50))))
+    except ValueError:
+        abort(400, description="page/size devem ser inteiros")
+
+    itens = _hosts_filtrados(store, run_id, request.args)
     total = len(itens)
     pages = max(1, (total + size - 1) // size)
     page = min(page, pages)

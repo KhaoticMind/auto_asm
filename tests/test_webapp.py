@@ -154,6 +154,28 @@ class WebappApiTest(_Base):
         data = self.client.get("/api/hosts?size=10&page=1").get_json()
         self.assertEqual(data["pages"], 1)
 
+    def test_hosts_csv_exporta_com_filtros_ativos(self) -> None:
+        """Exportação da tela de ativos: MESMOS filtros, todas as linhas
+        (não só a página visível) — o que se vê é o que se exporta."""
+        r = self.client.get("/api/hosts.csv")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("text/csv", r.headers["Content-Type"])
+        self.assertIn("ativos-rodada-", r.headers["Content-Disposition"])
+        linhas = r.get_data(as_text=True).lstrip("\ufeff").strip().splitlines()
+        self.assertTrue(linhas[0].startswith("chave;rotulo;status_dns;"))
+        self.assertEqual(len(linhas), 5)  # cabeçalho + 4 hosts
+
+        # filtro de flag ativo na tela vai junto
+        r2 = self.client.get("/api/hosts.csv?flag=internal_ip")
+        linhas2 = r2.get_data(as_text=True).lstrip("\ufeff").strip().splitlines()
+        self.assertEqual(len(linhas2), 2)
+        self.assertIn("c.exemplo.com", linhas2[1])
+
+        # busca por texto + status também filtram a exportação
+        r3 = self.client.get("/api/hosts.csv?q=exemplo.com&status=NOERROR")
+        linhas3 = r3.get_data(as_text=True).lstrip("\ufeff").strip().splitlines()
+        self.assertEqual(len(linhas3), 4)  # cabeçalho + a, c, d (b é NXDOMAIN)
+
     def test_dossie_por_host(self) -> None:
         r = self.client.get("/api/host/host%3Aa.exemplo.com")
         self.assertEqual(r.status_code, 200)

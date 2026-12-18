@@ -149,9 +149,11 @@ medida: visão geral (postura da rodada, alertas do que exige ação, distribui�
 provedor/ASN, etapas de coleta e cobertura), ativos (tabela filtrável com **dossiê
 por host**: DNS, HTTP, TLS, endpoints, fingerprint, histórico de vigência e a
 proveniência de cada fato) e **achados** (lista priorizada com drill-down: alvo,
-evidência e SQL de reconferência — cada alvo abre o dossiê). A URL carrega o estado
-(deep links): aba, rodada, filtros e dossiê aberto são compartilháveis. Todo número
-da tela é reconferível por SQL — o relatório e a UI leem o mesmo banco.
+evidência e SQL de reconferência — cada alvo abre o dossiê). A tela de ativos
+exporta **CSV com os filtros ativos** (todas as linhas do filtro, não só a
+página visível; `;` + BOM UTF-8, abre direto no Excel pt-BR). A URL carrega o
+estado (deep links): aba, rodada, filtros e dossiê aberto são compartilháveis.
+Todo número da tela é reconferível por SQL — o relatório e a UI leem o mesmo banco.
 
 A interface é uma **camada opcional**: o núcleo continua sem dependências externas.
 Ela usa o Flask de um **venv local** no projeto (nada é instalado no sistema):

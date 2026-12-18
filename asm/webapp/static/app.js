@@ -678,6 +678,21 @@ function bindEvents() {
   $("#page-prev").addEventListener("click", () => { if (estado.hosts.page > 1) { estado.hosts.page--; escreverHash(); loadHosts().catch((e) => banner(`falha: ${e.message}`)); } });
   $("#page-next").addEventListener("click", () => { if (estado.hosts.page < estado.hosts.pages) { estado.hosts.page++; escreverHash(); loadHosts().catch((e) => banner(`falha: ${e.message}`)); } });
 
+  // exportação: MESMOS filtros do estado visível (não só a página atual);
+  // GET com Content-Disposition: attachment — o browser baixa sem navegar
+  $("#exportar-csv").addEventListener("click", () => {
+    const p = new URLSearchParams();
+    if (estado.run) p.set("run", estado.run);
+    const h = estado.hosts;
+    if (h.q) p.set("q", h.q);
+    if (h.status) p.set("status", h.status);
+    if (h.provider) p.set("provider", h.provider);
+    if (h.flag) p.set("flag", h.flag);
+    p.set("sort", h.sort);
+    p.set("dir", h.dir);
+    location.href = `/api/hosts.csv?${p.toString()}`;
+  });
+
   $$("#sev-chips .chip").forEach((b) => b.addEventListener("click", () => {
     estado.sev = b.dataset.sev || "";
     renderChipsSev();
