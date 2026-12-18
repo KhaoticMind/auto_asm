@@ -23,7 +23,8 @@ Tiers 0–2 implementados e validados em rodadas reais: descoberta passiva
 motores, crawl com **fila justa por aplicação**, caminhos conhecidos verificados
 por assinatura de conteúdo, varredura de portas por blocos com gate de TCP,
 PTR/DNSSEC, nuclei dirigido por workflow e relatório + diff auditáveis.
-Suíte offline: **358 testes** verdes. Estado detalhado, números do banco e
+Suíte offline: **365 testes** verdes (a API do app web roda no venv; no python do
+sistema, 6 pulam com aviso). Estado detalhado, números do banco e
 pendências: `DEVLOG.md` (§0-bis, §2, §10).
 
 ---
@@ -128,6 +129,7 @@ contado (`discovery_close_pendentes`), nunca sumido.
 | `asm/collectors/tlsx.py` | fatos de TLS/certificado + descoberta por SAN | cuidado: `tlsx` não aceita `-san` junto de outros probes |
 | `asm/health.py` | gate de saúde de DNS | aborta a rodada se o caminho estiver quebrado |
 | `asm/collectors/` | coletores declarativos | `base.py` tem o template method |
+| `asm/webapp/` | app web do analista (API JSON + UI estática) | **camada opcional (D87)**: Flask num venv local (`.venv` + `requirements-serve.txt`); conexão `mode=ro`; MESMAS queries do relatório; `asm serve` re-executa no venv |
 | `asm/pipeline.py` | orquestra a rodada | semente do escopo, gate, passos, `close_absent` |
 | `asm/diff.py` | diff entre rodadas | por **conjunto**, não valor-a-valor |
 | `asm/report.py` | relatório Markdown | **view pura do banco** (§6.6) |
@@ -172,6 +174,7 @@ python -m asm runs
 python -m asm diff --from 6 --to 7                  # comparação entre rodadas
 python -m asm show api.exemplo.com.br              # ativo: atual + histórico encerrado
 python -m asm sql "SELECT ..."                      # consulta read-only (uma instrução)
+python3 -m asm serve                                # app web do analista (view read-only)
 python -m asm export --run 7 --out rodada-7.sqlite3 # banco autocontido da rodada
 python -m asm import pacote.sqlite3 --evidence-dir pasta/  # traz rodada coletada em outra rede
 python -m asm report --run 7 --from 6 --out r7.md
@@ -181,6 +184,13 @@ python -m asm suppress add 'padrão.*' --reason 'risco aceito'
 Flags úteis: `--only a,b` / `--skip c` (seleção de passos), `--max-tier 0..3` (só reduz),
 `--allow-unauthorized` (só laboratório), `--skip-dns-health` (não recomendado),
 `-v`/`-q`, `--json` (antes ou depois do subcomando).
+
+**App web (`asm serve`) é camada opcional (D87):** o núcleo não tem dependências
+externas; a interface usa o Flask de um **venv local** no projeto:
+`python3 -m venv .venv && .venv/bin/pip install -r requirements-serve.txt`. O comando
+re-executa sozinho no interpreter do `.venv` quando o python atual não tem o Flask e,
+sem venv, explica a instalação — scan/relatório/diff/export funcionam normalmente.
+A UI é view **somente-leitura** (`mode=ro`) do banco, bind `127.0.0.1` por default.
 
 **Configuração relevante** (`config.json`, ver `config.example.json`):
 - `dnsx_resolvers`: **vazio = usa `/etc/resolv.conf`** (decisão §5, lição §6.1).

@@ -1,0 +1,11 @@
+# Camada OPCIONAL do `asm serve` (app web do analista) — decisão D87.
+#
+# O núcleo da ferramenta continua stdlib-only (scan, relatório, diff, export):
+# estas dependências são usadas SOMENTE pela interface web.
+#
+# Instalação recomendada — venv local no projeto (não depende do sistema):
+#   python3 -m venv .venv
+#   .venv/bin/pip install -r requirements-serve.txt
+#
+# Depois, `python3 -m asm serve` re-executa sozinho no interpreter do .venv.
+flask>=3,<4

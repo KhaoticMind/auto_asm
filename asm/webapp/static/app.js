@@ -1,0 +1,605 @@
+"use strict";
+/* auto_asm · app web do analista — view SOMENTE-LEITURA do banco (D87).
+   Sem build e sem CDN em runtime: a única biblioteca é o Chart.js
+   vendorizado (opcional — sem ele, a distribuição vira barras CSS). */
+
+const $ = (sel, raiz = document) => raiz.querySelector(sel);
+const $$ = (sel, raiz = document) => Array.from(raiz.querySelectorAll(sel));
+
+const estado = {
+  run: null,
+  overview: null,
+  filters: { dns_status: [], provider: [], flag: [] },
+  hosts: { q: "", status: "", provider: "", flag: "", sort: "label", dir: "asc", page: 1, size: 50, total: 0, pages: 1 },
+  chartProv: null,
+  debounce: null,
+  ultimoFoco: null,
+};
+
+/* ---------------------------------------------------------------- helpers */
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
+  ));
+}
+
+function fmtNum(n) { return Number(n ?? 0).toLocaleString("pt-BR"); }
+
+function fmtDur(ms) {
+  if (ms == null) return "—";
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}min ${String(s % 60).padStart(2, "0")}s`;
+  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}min`;
+}
+
+function fmtData(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toLocaleDateString("pt-BR") + " " + d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+}
+
+function badge(cls, texto, title) {
+  return `<span class="badge ${cls}"${title ? ` title="${esc(title)}"` : ""}>${esc(texto)}</span>`;
+}
+
+const DNS_CLS = { NOERROR: "b-ok", SERVFAIL: "b-danger", NODATA: "b-warn", NXDOMAIN: "b-muted" };
+function dnsBadge(st) { return st ? badge(DNS_CLS[st] || "b-muted", st) : badge("b-muted", "—"); }
+
+const ETAPA_CLS = {
+  ok: "b-ok", done_with_errors: "b-warn", stalled: "b-danger", error: "b-danger",
+  timeout: "b-danger", denied: "b-warn", running: "b-info", planned: "b-muted", skipped: "b-muted",
+};
+function etapaBadge(st) { return badge(ETAPA_CLS[st] || "b-muted", st || "—", st === "ok" ? "" : "status da etapa"); }
+
+const VEREDITO_CLS = { ok: "b-ok", suspeita: "b-warn", colapsada: "b-danger", "não julgada": "b-muted" };
+
+async function apiGet(caminho) {
+  const r = await fetch("/api" + caminho);
+  if (!r.ok) {
+    let msg = `HTTP ${r.status}`;
+    try { const j = await r.json(); msg = j.description || j.error || msg; } catch { /* corpo não-JSON */ }
+    throw new Error(msg);
+  }
+  return r.json();
+}
+
+function banner(msg) {
+  const b = $("#banner");
+  if (!msg) { b.hidden = true; b.textContent = ""; return; }
+  b.textContent = msg;
+  b.hidden = false;
+}
+
+function coresCss() {
+  const cs = getComputedStyle(document.documentElement);
+  const v = (nome, fallback) => (cs.getPropertyValue(nome) || fallback).trim() || fallback;
+  return {
+    texto: v("--text", "#e3eaf3"), suave: v("--muted", "#8296ad"),
+    grade: v("--border-soft", "#16202d"), accent: v("--accent", "#2dd4a7"),
+    accent2: v("--accent-2", "#38bdf8"), painel: v("--panel", "#111926"),
+  };
+}
+
+/* ---------------------------------------------------------------- rótulos de atributo */
+
+const ROT_ATRIB = {
+  a: "registro A", aaaa: "registro AAAA", cname: "CNAME", ns: "NS", mx: "MX",
+  txt: "TXT", soa: "SOA", caa: "CAA", dns_status: "status DNS", parent_domain: "domínio-mãe",
+  http_status: "status HTTP", http_scheme: "esquema", http_server: "servidor",
+  http_title: "título", http_url: "URL", http_port: "porta", http_content_type: "content-type",
+  cdn: "CDN", cdn_type: "tipo de CDN", tech: "tecnologia", tech_whatweb: "tecnologia (whatweb)",
+  tech_by: "motor do fingerprint", tls_issuer_cn: "emissor (CN)", tls_issuer_org: "emissor (org)",
+  tls_subject_cn: "sujeito (CN)", tls_not_after: "válido até", tls_not_before: "válido desde",
+  tls_san: "SANs do certificado", tls_version: "versão TLS", tls_wildcard: "certificado wildcard",
+  tls_port: "porta medida", tls_cipher: "cipher", tls_sni: "SNI",
+  provider: "provedor", provider_method: "método da classificação", provider_detail: "detalhe",
+  provider_all: "provedores (todos)", asn: "ASN", asn_org: "organização (ASN)", asn_country: "país (ASN)",
+  source: "fonte da descoberta", flag: "flag", ua_gate_verdict: "veredito do gate de identidade",
+  ua_gate_detail: "detalhe do gate", endpoint_kind: "tipo de endpoint", endpoint_kind_evidence: "evidência do tipo",
+  state: "estado da porta", service: "serviço", product: "produto", version: "versão", reason: "motivo",
+  known_present: "presente (confirmado)", known_bloqueado: "bloqueado (401/403)",
+  known_indeterminado: "indeterminado", http_header: "headers (allowlist)",
+};
+function rotAttr(a) {
+  if (ROT_ATRIB[a]) return ROT_ATRIB[a];
+  if (a.startsWith("fingerprint_")) return a.slice("fingerprint_".length).replace(/_/g, " ");
+  if (a.startsWith("published_")) return a.slice("published_".length).replace(/_/g, " ");
+  if (a.startsWith("known_")) return a.slice("known_".length).replace(/_/g, " ");
+  return a.replace(/_/g, " ");
+}
+const ATRIB_CHIPS = new Set([
+  "a", "aaaa", "cname", "ns", "mx", "txt", "source", "flag", "tech", "tech_whatweb",
+  "tls_san", "http_header", "fingerprint_evidence", "provider_all",
+]);
+function valHtml(attr, vals) {
+  const chips = ATRIB_CHIPS.has(attr) || (Array.isArray(vals) && vals.length > 1);
+  const lista = Array.isArray(vals) ? vals : [vals];
+  if (!chips) return `<span class="v">${esc(lista.join(", "))}</span>`;
+  return lista.map((v) => `<span class="v">${esc(v)}</span>`).join("");
+}
+
+/* ---------------------------------------------------------------- meta da rodada */
+
+function renderMeta(run) {
+  const meta = run.meta || {};
+  const partes = [];
+  if (meta.vantage) partes.push(badge("b-info", `vantage: ${meta.vantage}`));
+  if (run.scope_name) partes.push(badge("b-muted", `escopo: ${run.scope_name}`));
+  if (run.tier_max != null) partes.push(badge("b-muted", `tier ≤ ${run.tier_max}`));
+  if (meta.measurement_verdict) {
+    partes.push(badge(VEREDITO_CLS[meta.measurement_verdict] || "b-muted", `medição: ${meta.measurement_verdict}`));
+  }
+  if (meta.dns_health) partes.push(badge(meta.dns_health === "ok" ? "b-ok" : "b-danger", `DNS: ${meta.dns_health}`));
+  if (run.authorization_ref) partes.push(badge("b-muted", "ROE", run.authorization_ref));
+  partes.push(badge("b-muted", fmtData(run.started_at), run.finished_at ? `fim: ${fmtData(run.finished_at)}` : ""));
+  $("#run-meta").innerHTML = partes.join("");
+}
+
+/* ---------------------------------------------------------------- visão geral */
+
+function card(num, lbl, sub, accent) {
+  return `<div class="card${accent ? " accent" : ""}"><div class="num">${num}</div><div class="lbl">${esc(lbl)}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</div>`;
+}
+
+function renderCards(c, run) {
+  $("#cards").innerHTML = [
+    card(fmtNum(c.hosts), "hosts ativos", "limpos (exclusões marcadas no banco)"),
+    card(fmtNum(c.resolvidos), "resolvidos", `de ${fmtNum(c.hosts)} hosts · A/AAAA/CNAME`),
+    card(fmtNum(c.ips), "endereços IP", "camada ip: do banco"),
+    card(fmtNum(c.endpoints), "endpoints (caminhos)", "camada endpoint: do banco", true),
+    card(fmtNum(c.certificados), "certificados TLS", "medidos via tlsx"),
+    card(fmtNum(c.servicos), "serviços", c.servicos ? "varredura de portas (tier 2)" : "sem varredura nesta rodada", false),
+    card(fmtNum(c.dominios), "domínios", ""),
+    card(fmtNum(c.observacoes), "observações", `na rodada #${run.id}`),
+  ].join("");
+}
+
+function renderAlertas(alertas) {
+  const el = $("#alertas");
+  if (!alertas.length) {
+    el.innerHTML = `<div class="vazio">nenhum alerta para esta rodada ✓</div>`;
+    return;
+  }
+  el.innerHTML = alertas.map((a) => `
+    <div class="alerta ${esc(a.severidade)}">
+      <div style="flex:1;min-width:0">
+        <div class="titulo">${esc(a.titulo)}</div>
+        ${a.exemplos && a.exemplos.length ? `<div class="exemplos">${a.exemplos.map((e) => `<code>${esc(e)}</code>`).join("")}</div>` : ""}
+        ${a.sql ? `<div class="sql">reconferível: ${esc(a.sql)}</div>` : ""}
+      </div>
+      <div class="qtd">${fmtNum(a.contagem)}</div>
+    </div>`).join("");
+}
+
+function renderProvedores(prov) {
+  const el = $("#provedores");
+  if (!prov.length) {
+    el.innerHTML = `<div class="vazio">sem classificação de provedor nesta rodada</div>`;
+    return;
+  }
+  if (window.Chart) {
+    if (estado.chartProv) { estado.chartProv.destroy(); estado.chartProv = null; }
+    const altura = Math.max(150, prov.length * 26 + 30);
+    el.innerHTML = `<div style="position:relative;height:${altura}px"><canvas id="chart-prov" aria-label="Distribuição por provedor" role="img"></canvas></div>`;
+    const c = coresCss();
+    estado.chartProv = new window.Chart($("#chart-prov"), {
+      type: "bar",  // hook de depuração: window.__chartProv
+      data: {
+        labels: prov.map((p) => p.provedor),
+        datasets: [{
+          data: prov.map((p) => p.hosts),
+          backgroundColor: c.accent,
+          hoverBackgroundColor: c.accent2,
+          borderRadius: 3,
+          barThickness: 14,
+        }],
+      },
+      options: {
+        indexAxis: "y",
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? false : { duration: 400 },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: (item) => ` ${fmtNum(item.parsed.x)} host(s)`,
+            },
+          },
+        },
+        scales: {
+          x: {
+            grid: { color: c.grade },
+            ticks: { color: c.suave, precision: 0 },
+            title: { display: true, text: "hosts", color: c.suave },
+          },
+          y: {
+            grid: { display: false },
+            ticks: { color: c.texto, font: { size: 11 } },
+          },
+        },
+      },
+    });
+    window.__chartProv = estado.chartProv;
+  } else {
+    const max = prov.reduce((m, p) => Math.max(m, p.hosts), 0);
+    el.innerHTML = prov.map((p) => `
+      <div class="prov-linha">
+        <span class="nome" title="${esc(p.provedor)}">${esc(p.provedor)}</span>
+        <span class="barra"><span class="fill" style="width:${Math.round((p.hosts / max) * 100)}%"></span></span>
+        <span class="n">${fmtNum(p.hosts)}</span>
+      </div>`).join("");
+  }
+}
+
+function renderDnsStatus(dns) {
+  const el = $("#dns-status");
+  const entradas = Object.entries(dns || {});
+  el.innerHTML = entradas.length
+    ? entradas.map(([st, n]) => `<span title="${esc(st)}">${dnsBadge(st)} <strong>${fmtNum(n)}</strong></span>`).join(" ")
+    : `<span class="vazio">sem medição de DNS nesta rodada</span>`;
+}
+
+const ROT_COBERTURA = {
+  discovery_close_pendentes: "fechamento de descoberta pendente",
+  discovery_close_rounds: "rodadas de fechamento (limite)",
+  endpoint_seeds_not_attempted: "apps de crawl não iniciadas",
+  endpoint_seeds_not_measured: "sementes não medidas",
+  published_sitemap_failed: "sitemaps falhos",
+  published_sitemap_skipped: "sitemaps pulados",
+  wayback_hosts_truncated: "hosts wayback truncados",
+  dns_inconclusive_ratio: "razão de DNS inconclusivo",
+};
+
+function renderCobertura(cob) {
+  const el = $("#cobertura");
+  const entradas = Object.entries(cob || {});
+  el.innerHTML = entradas.length
+    ? entradas.map(([k, v]) => `<span class="mini-badge" title="${esc(k)}">${esc(ROT_COBERTURA[k] || k)}: <strong>${esc(String(v))}</strong></span>`).join("")
+    : `<span class="vazio">sem contadores de cobertura registrados</span>`;
+}
+
+function renderEtapas(etapas) {
+  const tb = $("#etapas tbody");
+  tb.innerHTML = etapas.map((t) => `
+    <tr${t.error ? ` title="${esc(t.error)}"` : ""}>
+      <td class="host">${esc(t.step)}${t.invocations > 1 ? ` <span class="dim">(${t.invocations} inv.)</span>` : ""}</td>
+      <td class="dim">${esc(t.tool)}${t.tool_version ? ` ${esc(t.tool_version)}` : ""}</td>
+      <td>${etapaBadge(t.status)}</td>
+      <td>${fmtNum(t.input_count)}</td>
+      <td>${fmtNum(t.stdout_lines)}</td>
+      <td>${fmtDur(t.duration_ms)}</td>
+    </tr>`).join("") || `<tr><td colspan="6" class="vazio">nenhuma etapa registrada</td></tr>`;
+}
+
+async function loadOverview() {
+  $("#cards").innerHTML = `<div class="carregando">carregando visão geral</div>`;
+  const data = await apiGet(`/overview?run=${estado.run}`);
+  estado.overview = data;
+  renderMeta(data.run);
+  renderCards(data.counts, data.run);
+  renderAlertas(data.alertas);
+  renderProvedores(data.provedores);
+  renderDnsStatus(data.dns_status);
+  renderCobertura(data.cobertura);
+  renderEtapas(data.etapas);
+}
+
+/* ---------------------------------------------------------------- ativos */
+
+function fillOptions(sel, itens, rotuloVazio, prefixo) {
+  const el = $(sel);
+  const valor = el.value;
+  el.innerHTML = `<option value="">${rotuloVazio}</option>` +
+    itens.map((i) => `<option value="${esc(i.v)}">${esc(i.v)} (${fmtNum(i.n)})</option>`).join("");
+  el.value = valor;
+  if (prefixo) el.value = prefixo;
+}
+
+async function loadFilters() {
+  const f = await apiGet(`/filters?run=${estado.run}`);
+  estado.filters = f;
+  fillOptions("#f-status", f.dns_status, "status DNS: todos");
+  fillOptions("#f-provider", f.provider, "provedor: todos");
+  fillOptions("#f-flag", f.flag, "flag: nenhuma");
+  $("#f-status").value = estado.hosts.status;
+  $("#f-provider").value = estado.hosts.provider;
+  $("#f-flag").value = estado.hosts.flag;
+}
+
+function tlsCell(h) {
+  if (h.tls_days == null) return `<span class="dim">—</span>`;
+  const cls = h.tls_days < 0 ? "b-danger" : h.tls_days <= 30 ? "b-warn" : "b-muted";
+  const rotulo = h.tls_days < 0 ? `venceu há ${-h.tls_days}d` : `${h.tls_days}d`;
+  return `<span class="badge ${cls}" title="${esc(h.tls_not_after)}">${rotulo}</span>`;
+}
+
+function flagMini(f) {
+  const cls = f === "internal_ip" ? "danger" : (f === "ua_restricted" || f === "http_falhou" || f === "tls_falhou") ? "warn" : "";
+  return `<span class="mini-badge ${cls}">${esc(f)}</span>`;
+}
+
+function renderHosts(data) {
+  const tb = $("#tabela-hosts tbody");
+  if (!data.itens.length) {
+    tb.innerHTML = `<tr><td colspan="8" class="vazio">nenhum host com esses filtros</td></tr>`;
+  } else {
+    tb.innerHTML = data.itens.map((h) => `
+      <tr data-key="${esc(h.key)}" tabindex="0" role="button" aria-label="Abrir dossiê de ${esc(h.label)}">
+        <td><span class="host">${esc(h.label)}</span>${h.http_title ? `<br><span class="dim">${esc(String(h.http_title).slice(0, 60))}</span>` : ""}</td>
+        <td>${dnsBadge(h.dns_status)}</td>
+        <td class="mono">${h.a.length ? esc(h.a.join(", ")) : `<span class="dim">${h.cname.length ? "→ " + esc(h.cname.join(", ")) : "—"}</span>`}</td>
+        <td class="opcional">${esc(h.provider || "—")}${h.asn_org ? `<br><span class="dim">${esc(h.asn_org)}</span>` : ""}</td>
+        <td><div class="flags-cell">${(h.flags || []).map(flagMini).join("")}</div></td>
+        <td class="opcional">${h.http_status ? `<span class="mono">${esc(h.http_status)}</span>` : `<span class="dim">—</span>`}${h.ua_gate_verdict && h.ua_gate_verdict !== "negado_para_todos" ? `<br><span class="dim">${esc(h.ua_gate_verdict)}</span>` : ""}</td>
+        <td class="opcional">${tlsCell(h)}</td>
+        <td class="dim opcional" title="primeira vista: rodada ${h.first_seen_run} · última: rodada ${h.last_seen_run}">#${h.first_seen_run}</td>
+      </tr>`).join("");
+  }
+  $("#hosts-count").textContent = `${fmtNum(data.total)} host(s) · rodada #${data.run}`;
+  $("#page-info").textContent = `página ${data.page} de ${data.pages}`;
+  $("#page-prev").disabled = data.page <= 1;
+  $("#page-next").disabled = data.page >= data.pages;
+  $$("#tabela-hosts th.sortable").forEach((th) => {
+    th.classList.toggle("sorted-asc", th.dataset.sort === estado.hosts.sort && estado.hosts.dir === "asc");
+    th.classList.toggle("sorted-desc", th.dataset.sort === estado.hosts.sort && estado.hosts.dir === "desc");
+  });
+}
+
+async function loadHosts() {
+  const h = estado.hosts;
+  const params = new URLSearchParams({
+    run: estado.run, q: h.q, status: h.status, provider: h.provider, flag: h.flag,
+    sort: h.sort, dir: h.dir, page: h.page, size: h.size,
+  });
+  $("#tabela-hosts tbody").innerHTML = `<tr><td colspan="8" class="carregando">carregando ativos</td></tr>`;
+  const data = await apiGet(`/hosts?${params}`);
+  renderHosts(data);
+}
+
+/* ---------------------------------------------------------------- dossiê (drawer) */
+
+function secaoHtml(sec) {
+  const linhas = Object.entries(sec.facts).map(([attr, vals]) => `
+    <dt>${esc(rotAttr(attr))}</dt>
+    <dd class="${ATRIB_CHIPS.has(attr) ? "chips" : ""}">${valHtml(attr, vals)}</dd>`).join("");
+  return `<div class="secao"><h3>${esc(sec.label)}</h3><dl class="fatos">${linhas}</dl></div>`;
+}
+
+function renderDossie(d) {
+  const e = d.entity;
+  $("#drawer-title").textContent = e.label;
+  const badges = [dnsBadge((d.sections.find((s) => s.id === "dns")?.facts.dns_status || [])[0])];
+  const provedor = d.sections.find((s) => s.id === "provider")?.facts.provider?.[0];
+  if (provedor) badges.push(badge("b-accent", provedor));
+  (d.sections.find((s) => s.id === "flags")?.facts.flag || []).forEach((f) => badges.push(flagMini(f)));
+  if (e.exclusion_reason) badges.push(badge("b-danger", `excluído: ${e.exclusion_reason}`));
+  badges.push(badge("b-muted", `rodada #${d.run.id}`));
+
+  const endpoints = d.endpoints.itens.map((ep) => `
+    <tr>
+      <td class="host">${esc(ep.label || ep.key)}</td>
+      <td>${ep.endpoint_kind ? `<span class="mini-badge">${esc(ep.endpoint_kind)}</span>` : "—"}</td>
+      <td class="mono">${esc(ep.http_status || "—")}</td>
+    </tr>`).join("");
+
+  const servicos = d.servicos.itens.map((s) => `
+    <div class="prov-card">
+      <span class="step mono">${esc(s.key)}</span>
+      ${s.sensivel ? badge("b-danger", s.sensivel) : ""}
+      <span class="dim">${Object.entries(s.facts).map(([k, v]) => `${esc(rotAttr(k))}: ${esc(v)}`).join(" · ")}</span>
+      <span class="n"></span>
+    </div>`).join("");
+
+  const historico = d.historico.slice(0, 60).map((h) => `
+    <div class="linha-timeline">
+      <span class="attr">${esc(rotAttr(h.attribute))}</span>
+      <span class="val">${esc(h.value)}</span>
+      <span class="quando">${h.valid_to_run == null ? "vigente" : `#${h.valid_from_run}..#${h.valid_to_run}`} · ${h.times_seen}×</span>
+    </div>`).join("");
+
+  const provenance = d.provenance.map((p) => `
+    <div class="prov-card">
+      <span class="step">${esc(p.step)}</span>
+      <span class="dim">${esc(p.tool || "")}${p.tool_version ? ` ${esc(p.tool_version)}` : ""}</span>
+      ${etapaBadge(p.status)}
+      <span class="n">${fmtNum(p.obs)} fato(s)</span>
+    </div>`).join("");
+
+  $("#drawer-body").innerHTML = `
+    <div class="dossie-badges">${badges.join("")}</div>
+    <div class="dossie-key">${esc(e.entity_key)}</div>
+    ${d.sections.map(secaoHtml).join("") || `<div class="vazio">nenhum fato medido nesta rodada para esta entidade</div>`}
+    ${d.endpoints.total ? `
+      <div class="secao"><h3>Endpoints (${fmtNum(d.endpoints.total)})</h3>
+        <div class="table-wrap"><table class="tabela compacta">
+          <thead><tr><th>caminho</th><th>tipo</th><th>HTTP</th></tr></thead>
+          <tbody>${endpoints}</tbody>
+        </table></div>
+        ${d.endpoints.total > d.endpoints.itens.length ? `<div class="dim">exibindo ${d.endpoints.itens.length} de ${fmtNum(d.endpoints.total)}</div>` : ""}
+      </div>` : ""}
+    ${d.servicos.total ? `<div class="secao"><h3>Serviços nas IPs deste host</h3>${servicos}</div>` : ""}
+    ${historico ? `
+      <div class="secao"><h3>Histórico (SCD2 — vigência por valor)</h3>${historico}
+        ${d.historico.length > 60 ? `<div class="dim">exibindo 60 de ${d.historico.length} spans</div>` : ""}
+      </div>` : ""}
+    ${provenance ? `
+      <div class="secao"><h3>Proveniência (quem mediu o quê nesta rodada)</h3>${provenance}</div>` : ""}
+    <div class="dica-sql">
+      Todo número acima é reconferível por SQL — invariante 10 do projeto:<br>
+      <code>asm show ${esc(e.label)}</code> · <code>asm sql "SELECT attribute, value FROM run_observations WHERE run_id = ${d.run.id} AND entity_key = '${esc(e.entity_key)}'"</code>
+    </div>`;
+}
+
+async function openDossier(key) {
+  const drawer = $("#drawer"), backdrop = $("#backdrop");
+  estado.ultimoFoco = document.activeElement;
+  $("#drawer-body").innerHTML = `<div class="carregando">carregando dossiê</div>`;
+  $("#drawer-title").textContent = key;
+  drawer.hidden = false; backdrop.hidden = false;
+  requestAnimationFrame(() => { drawer.classList.add("show"); backdrop.classList.add("show"); });
+  $("#drawer-close").focus();
+  try {
+    const d = await apiGet(`/host/${encodeURIComponent(key)}?run=${estado.run}`);
+    renderDossie(d);
+  } catch (e) {
+    $("#drawer-body").innerHTML = `<div class="banner">falha ao carregar: ${esc(e.message)}</div>`;
+  }
+}
+
+function closeDossier() {
+  const drawer = $("#drawer"), backdrop = $("#backdrop");
+  drawer.classList.remove("show"); backdrop.classList.remove("show");
+  setTimeout(() => { drawer.hidden = true; backdrop.hidden = true; }, 220);
+  if (estado.ultimoFoco && estado.ultimoFoco.focus) estado.ultimoFoco.focus();
+}
+
+/* ---------------------------------------------------------------- navegação */
+
+function trocarTab(nome) {
+  $$(".tabs button").forEach((b) => {
+    const ativa = b.dataset.tab === nome;
+    b.classList.toggle("active", ativa);
+    b.setAttribute("aria-selected", String(ativa));
+  });
+  $("#tab-overview").hidden = nome !== "overview";
+  $("#tab-hosts").hidden = nome !== "hosts";
+  if (nome === "hosts" && !estado.hostsCarregados) {
+    estado.hostsCarregados = true;
+    loadHosts().catch((e) => banner(`falha ao carregar ativos: ${e.message}`));
+  }
+}
+
+async function trocarRun(novoRun) {
+  estado.run = novoRun;
+  estado.hosts.page = 1;
+  banner(null);
+  try {
+    await Promise.all([loadOverview(), loadFilters()]);
+    if (estado.hostsCarregados) await loadHosts();
+  } catch (e) {
+    banner(`falha ao carregar rodada #${novoRun}: ${e.message}`);
+  }
+}
+
+function bindEvents() {
+  $$(".tabs button").forEach((b) => b.addEventListener("click", () => trocarTab(b.dataset.tab)));
+
+  $("#run-select").addEventListener("change", (ev) => trocarRun(parseInt(ev.target.value, 10)));
+
+  $("#q").addEventListener("input", (ev) => {
+    clearTimeout(estado.debounce);
+    estado.debounce = setTimeout(() => {
+      estado.hosts.q = ev.target.value.trim();
+      estado.hosts.page = 1;
+      loadHosts().catch((e) => banner(`falha: ${e.message}`));
+    }, 250);
+  });
+
+  for (const [sel, chave] of [["#f-status", "status"], ["#f-provider", "provider"], ["#f-flag", "flag"]]) {
+    $(sel).addEventListener("change", (ev) => {
+      estado.hosts[chave] = ev.target.value;
+      estado.hosts.page = 1;
+      loadHosts().catch((e) => banner(`falha: ${e.message}`));
+    });
+  }
+
+  $$("#tabela-hosts th.sortable").forEach((th) => th.addEventListener("click", () => {
+    const s = th.dataset.sort;
+    if (estado.hosts.sort === s) estado.hosts.dir = estado.hosts.dir === "asc" ? "desc" : "asc";
+    else { estado.hosts.sort = s; estado.hosts.dir = "asc"; }
+    loadHosts().catch((e) => banner(`falha: ${e.message}`));
+  }));
+
+  $("#page-prev").addEventListener("click", () => { if (estado.hosts.page > 1) { estado.hosts.page--; loadHosts().catch((e) => banner(`falha: ${e.message}`)); } });
+  $("#page-next").addEventListener("click", () => { if (estado.hosts.page < estado.hosts.pages) { estado.hosts.page++; loadHosts().catch((e) => banner(`falha: ${e.message}`)); } });
+
+  $("#tabela-hosts tbody").addEventListener("click", (ev) => {
+    const tr = ev.target.closest("tr[data-key]");
+    if (tr) openDossier(tr.dataset.key);
+  });
+  $("#tabela-hosts tbody").addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter" && ev.key !== " ") return;
+    const tr = ev.target.closest("tr[data-key]");
+    if (tr) { ev.preventDefault(); openDossier(tr.dataset.key); }
+  });
+
+  $("#drawer-close").addEventListener("click", closeDossier);
+  $("#backdrop").addEventListener("click", closeDossier);
+
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && !$("#drawer").hidden) { closeDossier(); return; }
+    if (ev.key === "/" && !ev.target.matches("input, select, textarea")) {
+      ev.preventDefault();
+      trocarTab("hosts");
+      $("#q").focus();
+    }
+  });
+
+  $("#theme-toggle").addEventListener("click", alternarTema);
+
+  // sem preferência salva, segue o SO; com salva, o toggle manda
+  window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", (ev) => {
+    let salvo = null;
+    try { salvo = localStorage.getItem("asm-theme"); } catch (e) { /* sem storage */ }
+    if (salvo) return;
+    document.documentElement.setAttribute("data-theme", ev.matches ? "light" : "dark");
+    pintaToggle();
+    if (estado.overview) renderProvedores(estado.overview.provedores);
+  });
+}
+
+/* ---------------------------------------------------------------- tema */
+
+const SVG_SOL = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
+const SVG_LUA = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
+
+function temaAtual() {
+  return document.documentElement.getAttribute("data-theme") || "dark";
+}
+
+function pintaToggle() {
+  const escuro = temaAtual() === "dark";
+  $("#theme-toggle").innerHTML = escuro ? SVG_SOL : SVG_LUA;
+  $("#theme-toggle").title = escuro ? "Mudar para tema claro" : "Mudar para tema escuro";
+}
+
+function alternarTema() {
+  const novo = temaAtual() === "dark" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", novo);
+  try { localStorage.setItem("asm-theme", novo); } catch (e) { /* sem storage */ }
+  pintaToggle();
+  // as cores do gráfico leem as variáveis CSS — repinta com o tema novo
+  if (estado.overview) renderProvedores(estado.overview.provedores);
+}
+
+/* ---------------------------------------------------------------- init */
+
+async function init() {
+  bindEvents();
+  pintaToggle();
+  try {
+    const { rodadas } = await apiGet("/rounds");
+    const sel = $("#run-select");
+    if (!rodadas.length) {
+      sel.innerHTML = `<option value="">sem rodadas</option>`;
+      banner("banco sem rodadas — rode `python -m asm scan` (ou `asm init` para um banco vazio)");
+      return;
+    }
+    sel.innerHTML = rodadas.map((r) =>
+      `<option value="${r.id}">#${r.id} · ${esc(r.status)}${r.observations ? ` · ${fmtNum(r.observations)} obs` : ""} · ${fmtData(r.started_at)}</option>`
+    ).join("");
+    const primeira = rodadas.find((r) => ["done", "done_with_errors"].includes(r.status) && r.observations > 0) || rodadas[0];
+    sel.value = String(primeira.id);
+    estado.run = primeira.id;
+    await Promise.all([loadOverview(), loadFilters()]);
+  } catch (e) {
+    banner(`falha ao carregar: ${e.message}`);
+  }
+}
+
+init();

@@ -779,6 +779,55 @@ def cmd_fetch_ranges(args: argparse.Namespace, cfg: Config) -> int:
     return 0 if all(r.ok for r in results) else 1
 
 
+def _venv_python() -> Path | None:
+    """venv local na raiz do projeto (D87: a camada web não depende do sistema)."""
+    cand = Path(__file__).resolve().parents[1] / ".venv" / "bin" / "python"
+    return cand if cand.exists() else None
+
+
+@_command
+def cmd_serve(args: argparse.Namespace, cfg: Config) -> int:
+    """App web do analista: view SOMENTE-LEITURA do banco (camada opcional, D87)."""
+    import os
+
+    try:
+        from asm.webapp import create_app
+
+        app = create_app(cfg)
+    except ImportError as exc:
+        venv_py = _venv_python()
+        if venv_py and os.environ.get("ASM_SERVE_NO_REEXEC") != "1":
+            # Re-executa no venv local: o Flask está lá, não no sistema. O núcleo
+            # continua stdlib; só a interface web precisa desta dependência.
+            raiz = str(Path(__file__).resolve().parents[1])
+            env = dict(os.environ)
+            anterior = env.get("PYTHONPATH")
+            env["PYTHONPATH"] = raiz + (os.pathsep + anterior if anterior else "")
+            print(f"asm serve: re-executando no venv local ({venv_py})", file=sys.stderr)
+            os.execve(str(venv_py), [str(venv_py), "-m", "asm", *sys.argv[1:]], env)
+        print(
+            f"erro: `asm serve` precisa do Flask (camada OPCIONAL, D87): {exc}\n"
+            "  instale num venv local do projeto (não depende do sistema):\n"
+            "    python3 -m venv .venv\n"
+            "    .venv/bin/pip install -r requirements-serve.txt\n"
+            "  o resto da ferramenta (scan, relatório, diff, export) funciona sem ele.",
+            file=sys.stderr,
+        )
+        return 2
+
+    host, port = args.host, args.port
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        print(
+            f"⚠ bind em {host} — o banco contém dado sensível (achados, IPs internos); "
+            "expor fora do loopback é decisão explícita do operador.",
+            file=sys.stderr,
+        )
+    print(f"asm serve: http://{host}:{port} — view somente-leitura de {cfg.db_path}")
+    print("         Ctrl-C para parar. (servidor de desenvolvimento: uso local/analista)")
+    app.run(host=host, port=port, debug=False, threaded=True)
+    return 0
+
+
 @_command
 def cmd_suppress(args: argparse.Namespace, cfg: Config) -> int:
     _, store = _open(cfg)
@@ -981,6 +1030,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_json(p)
     p.set_defaults(func=cmd_fetch_ranges)
+
+    p = sub.add_parser(
+        "serve",
+        help="app web do analista (view somente-leitura; venv local — camada opcional)",
+    )
+    p.add_argument(
+        "--host", default="127.0.0.1",
+        help="endereço de bind (default: loopback; expor fora é decisão do operador)",
+    )
+    p.add_argument("--port", type=int, default=8765, help="porta TCP (default: 8765)")
+    p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("suppress", help="gerencia supressões de falso-positivo")
     p.add_argument("action", choices=["add", "list"])

@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>auto_asm · superfície de ataque externa</title>
+<meta name="description" content="View somente-leitura do banco canônico de ASM — descoberta, medição e histórico.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='none' stroke='%232dd4a7' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='6' fill='none' stroke='%2338bdf8' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='2' fill='%232dd4a7'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/styles.css">
+<script>
+  /* Tema antes do primeiro paint (sem flash): salvo > preferência do SO > escuro. */
+  (function () {
+    var salvo = null;
+    try { salvo = localStorage.getItem("asm-theme"); } catch (e) { /* sem storage */ }
+    var tema = salvo || (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+    document.documentElement.setAttribute("data-theme", tema);
+  })();
+</script>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true">
+      <circle cx="16" cy="16" r="13" fill="none" stroke="var(--accent)" stroke-width="2"/>
+      <circle cx="16" cy="16" r="6" fill="none" stroke="var(--accent-2)" stroke-width="2"/>
+      <circle cx="16" cy="16" r="2" fill="var(--accent)"/>
+    </svg>
+    <div>
+      <strong>auto_asm</strong>
+      <span class="brand-sub">superfície de ataque externa</span>
+    </div>
+  </div>
+  <div class="run-picker">
+    <label for="run-select">Rodada</label>
+    <select id="run-select" aria-label="Escolher rodada"></select>
+    <button type="button" id="theme-toggle" class="btn icon" aria-label="Alternar tema claro/escuro" title="Alternar tema"></button>
+  </div>
+  <div id="run-meta" class="meta-badges" aria-label="Metadados da rodada"></div>
+</header>
+
+<nav class="tabs" role="tablist" aria-label="Telas">
+  <button type="button" role="tab" id="tab-btn-overview" data-tab="overview" aria-selected="true" class="active">Visão geral</button>
+  <button type="button" role="tab" id="tab-btn-hosts" data-tab="hosts" aria-selected="false">Ativos</button>
+</nav>
+
+<main>
+  <div id="banner" class="banner" hidden></div>
+
+  <!-- ===================== visão geral ===================== -->
+  <section id="tab-overview" role="tabpanel" aria-labelledby="tab-btn-overview">
+    <div id="cards" class="cards" aria-label="Números da rodada"></div>
+
+    <div class="grid-2">
+      <div class="panel">
+        <h2>Alertas <span class="hint">o que exige ação primeiro</span></h2>
+        <div id="alertas" class="alertas"></div>
+      </div>
+      <div class="panel">
+        <h2>Distribuição por provedor <span class="hint">denominador: hosts com <code>provider</code> na rodada</span></h2>
+        <div id="provedores" class="provedores"></div>
+        <div id="dns-status" class="dns-chips" aria-label="Status de resolução DNS"></div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel">
+        <h2>Cobertura da rodada <span class="hint">contado, nunca sumido</span></h2>
+        <div id="cobertura" class="cobertura"></div>
+      </div>
+      <div class="panel">
+        <h2>Etapas de coleta <span class="hint">status do pior caso por etapa</span></h2>
+        <div class="table-wrap">
+          <table id="etapas" class="tabela compacta">
+            <thead><tr><th>passo</th><th>ferramenta</th><th>status</th><th>alvos</th><th>linhas</th><th>duração</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== ativos ===================== -->
+  <section id="tab-hosts" role="tabpanel" aria-labelledby="tab-btn-hosts" hidden>
+    <div class="panel">
+      <div class="toolbar">
+        <input type="search" id="q" placeholder="Buscar host…  ( / )" aria-label="Buscar host por nome">
+        <select id="f-status" aria-label="Filtrar por status DNS"><option value="">status DNS: todos</option></select>
+        <select id="f-provider" aria-label="Filtrar por provedor"><option value="">provedor: todos</option></select>
+        <select id="f-flag" aria-label="Filtrar por flag"><option value="">flag: nenhuma</option></select>
+        <span id="hosts-count" class="count" aria-live="polite"></span>
+      </div>
+      <div class="table-wrap">
+        <table id="tabela-hosts" class="tabela">
+          <thead>
+            <tr>
+              <th class="sortable" data-sort="label">Host</th>
+              <th class="sortable" data-sort="status">Status DNS</th>
+              <th>Endereços</th>
+              <th class="sortable opcional" data-sort="provider">Provedor</th>
+              <th>Flags</th>
+              <th class="opcional">HTTP</th>
+              <th class="opcional">TLS</th>
+              <th class="sortable opcional" data-sort="first_seen">Visto</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="paginacao">
+        <button type="button" id="page-prev" class="btn">← anterior</button>
+        <span id="page-info"></span>
+        <button type="button" id="page-next" class="btn">próxima →</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="backdrop" class="backdrop" hidden></div>
+<aside id="drawer" class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
+  <div class="drawer-head">
+    <h2 id="drawer-title">—</h2>
+    <button type="button" id="drawer-close" class="btn icon" aria-label="Fechar dossiê">✕</button>
+  </div>
+  <div id="drawer-body" class="drawer-body"></div>
+</aside>
+
+<footer class="rodape">
+  view somente-leitura do banco canônico — todo número é reconferível por SQL
+  (<code>asm sql "…"</code> · <code>asm show &lt;host&gt;</code>)
+</footer>
+
+<script src="/static/vendor/chart.umd.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

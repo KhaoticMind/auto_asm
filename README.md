@@ -142,6 +142,35 @@ python -m asm show api.exemplo.com.br
 python -m asm export --run 2 --out rodada-2.sqlite3
 ```
 
+## App web do analista (opcional — `asm serve`)
+
+Uma view **somente-leitura** do banco canônico para explorar a superfície de ataque
+medida: visão geral (postura da rodada, alertas do que exige ação, distribuição por
+provedor/ASN, etapas de coleta e cobertura) e ativos (tabela filtrável com **dossiê
+por host**: DNS, HTTP, TLS, endpoints, fingerprint, histórico de vigência e a
+proveniência de cada fato). Todo número da tela é reconferível por SQL — o
+relatório e a UI leem o mesmo banco.
+
+A interface é uma **camada opcional**: o núcleo continua sem dependências externas.
+Ela usa o Flask de um **venv local** no projeto (nada é instalado no sistema):
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-serve.txt
+python3 -m asm serve            # http://127.0.0.1:8765
+```
+
+`asm serve` re-executa sozinho no interpreter do `.venv` quando o python atual não
+tem o Flask; sem o venv, o comando explica a instalação e o resto da ferramenta
+(scan, relatório, diff, export) funciona normalmente.
+
+Postura: conexão SQLite `mode=ro` (a UI nunca escreve no banco), bind em
+`127.0.0.1` por default — o banco contém dado sensível, expor fora do loopback é
+decisão explícita (`--host`). A UI é responsiva com tema claro/escuro (toggle no
+topo); a biblioteca de gráficos (Chart.js) é **vendorizada** em
+`asm/webapp/static/vendor/` — sem CDN em runtime, a ferramenta funciona em
+ambiente isolado.
+
 ## Arquitetura
 
 ```
