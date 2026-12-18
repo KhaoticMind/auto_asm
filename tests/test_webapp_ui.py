@@ -37,6 +37,15 @@ class RenderHostsPaginacaoTest(unittest.TestCase):
         self.assertRegex(self.source, r"page-next[\s\S]{0,200}escreverHash\(\)")
         self.assertRegex(self.source, r"page-prev[\s\S]{0,200}escreverHash\(\)")
 
+    def test_status_de_rodada_traduzido_e_aviso_de_parcial(self) -> None:
+        """Rodada parcial (interrompida/planned/running) não pode se passar por
+        medição completa: status traduzido no seletor + aviso + achados que não
+        dizem 'ambiente limpo' em rodada parcial (critério 1 do AGENTS)."""
+        self.assertRegex(self.source, r"rotStatus\(r\.status\)")
+        self.assertIn('"interrompida"', self.source)
+        self.assertRegex(self.source, r"avisoRodadaParcial\(\)")
+        self.assertRegex(self.source, r"NÃO é .ambiente limpo.")
+
 
 if __name__ == "__main__":
     unittest.main()

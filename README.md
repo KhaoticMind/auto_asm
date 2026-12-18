@@ -153,6 +153,8 @@ evidência e SQL de reconferência — cada alvo abre o dossiê). A tela de ativ
 exporta **CSV com os filtros ativos** (todas as linhas do filtro, não só a
 página visível; `;` + BOM UTF-8, abre direto no Excel pt-BR). A URL carrega o
 estado (deep links): aba, rodada, filtros e dossiê aberto são compartilháveis.
+Rodadas parciais (em andamento, interrompidas, planejadas) são **anunciadas como
+tales** — a UI nunca apresenta medição incompleta como ambiente limpo.
 Todo número da tela é reconferível por SQL — o relatório e a UI leem o mesmo banco.
 
 A interface é uma **camada opcional**: o núcleo continua sem dependências externas.

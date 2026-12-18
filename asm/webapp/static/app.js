@@ -9,6 +9,7 @@ const $$ = (sel, raiz = document) => Array.from(raiz.querySelectorAll(sel));
 const estado = {
   tab: "overview",
   run: null,
+  rodadas: [],   // lista de /rounds (status por rodada — base do aviso de parcial)
   overview: null,
   filters: { dns_status: [], provider: [], flag: [] },
   hosts: { q: "", status: "", provider: "", flag: "", sort: "label", dir: "asc", page: 1, size: 50, total: 0, pages: 1 },
@@ -144,6 +145,45 @@ function banner(msg) {
   if (!msg) { b.hidden = true; b.textContent = ""; return; }
   b.textContent = msg;
   b.hidden = false;
+}
+
+/* Status de rodada em pt-BR: o seletor e o aviso de medição parcial não podem
+   deixar o status cru ("interrupted") falar por si. E rodada parcial SEM aviso
+   é falso negativo silencioso: "0 achados ✓" numa rodada interrompida lê-se
+   como ambiente limpo (critério 1 do AGENTS). */
+const ROT_STATUS = {
+  done: "concluída",
+  done_with_errors: "concluída com erros",
+  interrupted: "interrompida",
+  planned: "planejada",
+  running: "em andamento",
+  failed: "falhou",
+};
+const rotStatus = (s) => ROT_STATUS[s] || s;
+const EH_COMPLETA = (s) => s === "done" || s === "done_with_errors";
+
+function statusDaRodada(id) {
+  const r = estado.rodadas.find((x) => x.id === id);
+  return r ? r.status : "";
+}
+
+/* Aviso quando a rodada selecionada não é uma medição completa. */
+function avisoRodadaParcial() {
+  const st = statusDaRodada(estado.run);
+  if (EH_COMPLETA(st)) { banner(null); return; }
+  let msg;
+  if (st === "running") {
+    msg = `rodada #${estado.run} em andamento: os números abaixo são PARCIAIS — a medição ainda está em curso.`;
+  } else if (st === "planned") {
+    msg = `rodada #${estado.run} planejada, nunca executada: não há medição — o que aparece é artefato do plano.`;
+  } else {
+    const etapa = ((estado.overview || {}).etapas || [])
+      .find((e) => e.status === "interrupted" || e.status === "failed");
+    const onde = etapa ? ` na etapa '${etapa.step}'` : "";
+    msg = `rodada #${estado.run} ${rotStatus(st)}${onde}: medição PARCIAL — os números abaixo não `
+        + `representam a superfície de ataque e não servem de base para comparação.`;
+  }
+  banner(msg);
 }
 
 function coresCss() {
@@ -563,7 +603,10 @@ function renderAchados() {
   $("#achados-count").textContent =
     `${visiveis.length} tipo(s) de achado · ${fmtNum(totalItens)} item(ns) · rodada #${estado.run}`;
   if (!visiveis.length) {
-    el.innerHTML = `<div class="vazio">nenhum achado com esses filtros para esta rodada ✓</div>`;
+    const st = statusDaRodada(estado.run);
+    el.innerHTML = !EH_COMPLETA(st)
+      ? `<div class="vazio">rodada ${esc(rotStatus(st))}: medição PARCIAL — a ausência de achados aqui NÃO é "ambiente limpo"</div>`
+      : `<div class="vazio">nenhum achado com esses filtros para esta rodada ✓</div>`;
     return;
   }
   el.innerHTML = visiveis.map((a) => `
@@ -635,6 +678,7 @@ async function trocarRun(novoRun) {
   escreverHash();
   try {
     await Promise.all([loadOverview(), loadFilters()]);
+    avisoRodadaParcial();
     aplicarRotaUI();
     if (estado.tab === "hosts" && estado.hostsCarregados) await loadHosts();
     if (estado.tab === "achados") await loadAchados();
@@ -819,17 +863,19 @@ async function init() {
       banner("banco sem rodadas — rode `python -m asm scan` (ou `asm init` para um banco vazio)");
       return;
     }
+    estado.rodadas = rodadas;
     sel.innerHTML = rodadas.map((r) =>
-      `<option value="${r.id}">#${r.id} · ${esc(r.status)}${r.observations ? ` · ${fmtNum(r.observations)} obs` : ""} · ${fmtData(r.started_at)}</option>`
+      `<option value="${r.id}">#${r.id} · ${esc(rotStatus(r.status))}${r.observations ? ` · ${fmtNum(r.observations)} obs` : ""} · ${fmtData(r.started_at)}</option>`
     ).join("");
     if (!rodadas.some((r) => r.id === estado.run)) {
       const primeira =
-        rodadas.find((r) => ["done", "done_with_errors"].includes(r.status) && r.observations > 0) ||
+        rodadas.find((r) => EH_COMPLETA(r.status) && r.observations > 0) ||
         rodadas[0];
       estado.run = primeira.id;
     }
     sel.value = String(estado.run);
     await Promise.all([loadOverview(), loadFilters()]);
+    avisoRodadaParcial();
     aplicarRotaUI();
     escreverHash();
     if (estado.tab === "hosts") {

@@ -154,6 +154,19 @@ class WebappApiTest(_Base):
         data = self.client.get("/api/hosts?size=10&page=1").get_json()
         self.assertEqual(data["pages"], 1)
 
+    def test_rounds_expoe_interrompida_sem_hijatar_default(self) -> None:
+        """Rodada interrompida (kill no meio, fechado via finish_run) aparece no
+        seletor com seu status — e não vira a visão default: rodada sem medição
+        completa não pode ser o que o analista vê ao abrir o app."""
+        rid = self.store.start_run(self.scope, 1, config_hash="u", status="interrupted")
+        data = self.client.get("/api/rounds").get_json()
+        por_id = {r["id"]: r["status"] for r in data["rodadas"]}
+        self.assertEqual(por_id[rid], "interrupted")
+        self.assertIn(self.run_id, por_id)
+        # o default continua a rodada semeada (a interrompida não tem medição)
+        ov = self.client.get("/api/overview").get_json()
+        self.assertEqual(ov["run"]["id"], self.run_id)
+
     def test_hosts_csv_exporta_com_filtros_ativos(self) -> None:
         """Exportação da tela de ativos: MESMOS filtros, todas as linhas
         (não só a página visível) — o que se vê é o que se exporta."""
