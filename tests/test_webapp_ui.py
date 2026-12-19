@@ -37,6 +37,14 @@ class RenderHostsPaginacaoTest(unittest.TestCase):
         self.assertRegex(self.source, r"page-next[\s\S]{0,200}escreverHash\(\)")
         self.assertRegex(self.source, r"page-prev[\s\S]{0,200}escreverHash\(\)")
 
+    def test_telas_ips_e_mudancas_registradas(self) -> None:
+        # telas 7 (IPs) e 5 (mudanças) no roteador + dossiê de IP + roteamento
+        # de entidade (host:/ip:/service: → dossiê certo; resto vira texto)
+        self.assertRegex(self.source, r'ROTAS = \["overview", "hosts", "ips", "achados", "mudancas"\]')
+        self.assertRegex(self.source, r"async function openIpDossier")
+        self.assertRegex(self.source, r"async function loadMudancas")
+        self.assertRegex(self.source, r"function abrirEntidade")
+
     def test_status_de_rodada_traduzido_e_aviso_de_parcial(self) -> None:
         """Rodada parcial (interrompida/planned/running) não pode se passar por
         medição completa: status traduzido no seletor + aviso + achados que não

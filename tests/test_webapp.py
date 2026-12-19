@@ -91,6 +91,27 @@ class _Base(unittest.TestCase):
         # host com CNAME sem resolução (candidato a dangling / takeover)
         obs(self.run_id, "host:d.exemplo.com", "host", "dns_status", "NOERROR", label="d.exemplo.com", tool_run_id=tr)
         obs(self.run_id, "host:d.exemplo.com", "host", "cname", "cdn-fantasma.exemplo.net", tool_run_id=tr)
+        # camada ip: (tela 7) — IP resolvido com serviço e bloco varrido
+        obs(self.run_id, "ip:203.0.113.10", "ip", "family", "IPv4", tool_run_id=tr)
+        obs(self.run_id, "ip:203.0.113.10", "ip", "port_open", "443", tool_run_id=tr)
+        obs(self.run_id, "ip:203.0.113.10", "ip", "sweep_block", "203.0.113.0/27", tool_run_id=tr)
+        obs(self.run_id, "service:203.0.113.10:443/tcp", "service", "state", "open",
+            label="203.0.113.10:443/tcp", tool_run_id=tr)
+        obs(self.run_id, "service:203.0.113.10:443/tcp", "service", "service", "https",
+            label="203.0.113.10:443/tcp", tool_run_id=tr)
+        obs(self.run_id, "service:203.0.113.10:443/tcp", "service", "product", "nginx",
+            label="203.0.113.10:443/tcp", tool_run_id=tr)
+        # IP com PTR e portas abertas, bloco NÃO varrido (cobertura ≠ resultado)
+        obs(self.run_id, "ip:198.51.100.7", "ip", "family", "IPv4", tool_run_id=tr)
+        obs(self.run_id, "ip:198.51.100.7", "ip", "port_open", "80,443", tool_run_id=tr)
+        obs(self.run_id, "ip:198.51.100.7", "ip", "port_indeterminado", "17", tool_run_id=tr)
+        obs(self.run_id, "ip:198.51.100.7", "ip", "ptr", "shadow.exemplo.net", tool_run_id=tr)
+        obs(self.run_id, "ip:198.51.100.7", "ip", "ptr_veredito", "confirmado", tool_run_id=tr)
+        # IP interno sem nome (sombra) + marcador de bloco varrido
+        obs(self.run_id, "ip:10.0.0.5", "ip", "family", "IPv4")
+        obs(self.run_id, "ip_network:203.0.113.0/27", "ip_network",
+            "nmap_sweep_block_done_v2", "203.0.113.0/27")
+        obs(self.run_id, "ip_network:203.0.113.0/27", "ip_network", "sweep_hosts", "32")
         # endpoint do host A
         obs(self.run_id, "endpoint:a.exemplo.com/admin", "endpoint", "endpoint_kind", "aplicacao", label="a.exemplo.com/admin")
         obs(self.run_id, "endpoint:a.exemplo.com/admin", "endpoint", "http_status", "200")
@@ -153,6 +174,102 @@ class WebappApiTest(_Base):
 
         data = self.client.get("/api/hosts?size=10&page=1").get_json()
         self.assertEqual(data["pages"], 1)
+
+    def test_ips_lista_facetas_e_cobertura(self) -> None:
+        """Tela 7: visão de endereço — fatos por IP, cobertura × resultado
+        (medido/não medido vem do marcador de bloco, não do fato por IP)."""
+        data = self.client.get("/api/ips").get_json()
+        self.assertEqual(data["total"], 3)
+        por = {i["ip"]: i for i in data["itens"]}
+        # IP com serviço e bloco varrido: nome vem do host A que aponta pra cá
+        self.assertEqual(por["203.0.113.10"]["nomes"], ["a.exemplo.com"])
+        self.assertEqual(por["203.0.113.10"]["portas_abertas"], ["443"])
+        self.assertTrue(por["203.0.113.10"]["medido"])
+        self.assertFalse(por["203.0.113.10"]["interno"])
+        serv = por["203.0.113.10"]["servicos"][0]
+        self.assertEqual(serv["porta"], "443")
+        self.assertEqual(serv.get("product"), "nginx")
+        # IP com PTR e portas, bloco não varrido: medido=False (e não None)
+        self.assertEqual(por["198.51.100.7"]["ptr"], "shadow.exemplo.net")
+        self.assertEqual(por["198.51.100.7"]["portas_abertas"], ["80", "443"])
+        self.assertEqual(por["198.51.100.7"]["portas_indeterminadas"], 17)
+        self.assertFalse(por["198.51.100.7"]["medido"])
+        # sombra interna: RFC1918 explícito (não `is_private` do stdlib)
+        self.assertTrue(por["10.0.0.5"]["interno"])
+        self.assertEqual(por["10.0.0.5"]["nomes_total"], 0)
+        cov = data["cobertura"]
+        self.assertEqual(cov["ips_com_fato"], 3)
+        self.assertEqual(cov["com_porta_aberta"], 2)
+        self.assertEqual(cov["com_ptr"], 1)
+        self.assertEqual(cov["blocos_sweep"], 1)
+
+    def test_ips_facetas_filtro(self) -> None:
+        def total(qs: str) -> int:
+            return self.client.get(f"/api/ips?{qs}").get_json()["total"]
+
+        self.assertEqual(total("porta=sim"), 2)
+        self.assertEqual(total("porta=nao"), 1)
+        self.assertEqual(total("porta=80"), 1)
+        self.assertEqual(total("nome=sim"), 2)   # link do host A + PTR
+        self.assertEqual(total("nome=nao"), 1)   # sombra (10.0.0.5)
+        self.assertEqual(total("interno=sim"), 1)
+        self.assertEqual(total("medido=sim"), 1)
+        self.assertEqual(total("medido=nao"), 2)
+        self.assertEqual(total("q=198.51"), 1)
+
+    def test_ips_csv_exporta_com_filtros(self) -> None:
+        r = self.client.get("/api/ips.csv")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("text/csv", r.headers["Content-Type"])
+        self.assertIn(f"ips-rodada-{self.run_id}.csv", r.headers["Content-Disposition"])
+        linhas = r.get_data(as_text=True).lstrip("\ufeff").strip().splitlines()
+        self.assertTrue(linhas[0].startswith("ip;familia;interno;"))
+        self.assertEqual(len(linhas), 4)  # cabeçalho + 3 IPs
+        r2 = self.client.get("/api/ips.csv?porta=sim")
+        linhas2 = r2.get_data(as_text=True).lstrip("\ufeff").strip().splitlines()
+        self.assertEqual(len(linhas2), 3)
+
+    def test_ip_dossie(self) -> None:
+        r = self.client.get("/api/ip/ip%3A198.51.100.7")
+        self.assertEqual(r.status_code, 200)
+        d = r.get_json()
+        self.assertEqual(d["ip"]["ip"], "198.51.100.7")
+        self.assertEqual(d["ip"]["ptr"], "shadow.exemplo.net")
+        self.assertEqual(d["ip"]["portas_abertas"], ["80", "443"])
+        self.assertGreaterEqual(len(d["provenance"]), 1)
+        # entidade inexistente → 404 honesto
+        self.assertEqual(self.client.get("/api/ip/ip%3A1.2.3.4").status_code, 404)
+
+    def test_diff_api_conjuntos_e_comparabilidade(self) -> None:
+        """Tela 5: diff por CONJUNTO (invariante 9) + aviso de comparabilidade
+        (D4) + par default = completas mais recentes + 404 honesto."""
+        rid2 = self.store.start_run(self.scope, 1, config_hash="u", status="done")
+        self.store.observe(rid2, "host:e.exemplo.com", "host", "dns_status", "NOERROR",
+                           label="e.exemplo.com")
+        self.store.observe(rid2, "host:e.exemplo.com", "host", "a", "203.0.113.30")
+        self.store.observe(rid2, "host:a.exemplo.com", "host", "a", "203.0.113.99")
+        self.conn.commit()
+
+        d = self.client.get(f"/api/diff?de={self.run_id}&para={rid2}").get_json()
+        self.assertEqual(d["de"], self.run_id)
+        self.assertEqual(d["para"], rid2)
+        entity_novos = {x["entity"] for x in d["novos"]["itens"]}
+        self.assertIn("host:e.exemplo.com", entity_novos)
+        # troca de conjunto do host A: 10 → 99 (single_swap)
+        alters = {x["entity"]: x for x in d["alterados"]["itens"]}
+        self.assertIn("host:a.exemplo.com", alters)
+        self.assertTrue(alters["host:a.exemplo.com"]["single_swap"])
+        self.assertEqual(alters["host:a.exemplo.com"]["removed"], ["203.0.113.10"])
+        self.assertEqual(alters["host:a.exemplo.com"]["added"], ["203.0.113.99"])
+        # comparabilidade: config difere (t vs u); tier/escopo/vantage idênticos
+        campos = {c["campo"] for c in d["comparabilidade"]}
+        self.assertIn("config (hash)", campos)
+        self.assertNotIn("tier", campos)
+        # default: só uma rodada completa → compara com ela mesma (same_run)
+        d2 = self.client.get("/api/diff").get_json()
+        self.assertTrue(d2["same_run"])
+        # rodada inexistente → 404
+        self.assertEqual(self.client.get("/api/diff?de=999&para=998").status_code, 404)
 
     def test_rounds_expoe_interrompida_sem_hijatar_default(self) -> None:
         """Rodada interrompida (kill no meio, fechado via finish_run) aparece no

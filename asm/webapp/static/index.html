@@ -42,7 +42,9 @@
 <nav class="tabs" role="tablist" aria-label="Telas">
   <button type="button" role="tab" id="tab-btn-overview" data-tab="overview" aria-selected="true" class="active">Visão geral</button>
   <button type="button" role="tab" id="tab-btn-hosts" data-tab="hosts" aria-selected="false">Ativos</button>
+  <button type="button" role="tab" id="tab-btn-ips" data-tab="ips" aria-selected="false">IPs</button>
   <button type="button" role="tab" id="tab-btn-achados" data-tab="achados" aria-selected="false">Achados</button>
+  <button type="button" role="tab" id="tab-btn-mudancas" data-tab="mudancas" aria-selected="false">Mudanças</button>
 </nav>
 
 <main>
@@ -117,6 +119,58 @@
     </div>
   </section>
 
+  <!-- ===================== ips ===================== -->
+  <section id="tab-ips" role="tabpanel" aria-labelledby="tab-btn-ips" hidden>
+    <div class="panel">
+      <div class="toolbar">
+        <input type="search" id="ips-q" placeholder="Buscar IP…" aria-label="Buscar por IP">
+        <select id="ips-nome" aria-label="Filtrar por nome">
+          <option value="">nomes: todos</option>
+          <option value="sim">com nome (PTR/host)</option>
+          <option value="nao">sem nome (sombra)</option>
+        </select>
+        <select id="ips-porta" aria-label="Filtrar por porta aberta">
+          <option value="">portas: todas</option>
+          <option value="sim">com porta aberta</option>
+          <option value="nao">sem porta aberta</option>
+        </select>
+        <select id="ips-interno" aria-label="Filtrar por IP interno">
+          <option value="">interno: todos</option>
+          <option value="sim">interno</option>
+          <option value="nao">público</option>
+        </select>
+        <select id="ips-medido" aria-label="Filtrar por varredura do bloco">
+          <option value="">varredura: todos</option>
+          <option value="sim">bloco varrido</option>
+          <option value="nao">bloco não varrido</option>
+        </select>
+        <span id="ips-count" class="count" aria-live="polite"></span>
+        <button type="button" id="ips-exportar" class="btn" title="Baixa CSV com todos os IPs dos filtros ativos (não só a página visível)">⇩ exportar CSV</button>
+      </div>
+      <div id="ips-cobertura" class="dim"></div>
+      <div class="table-wrap">
+        <table id="tabela-ips" class="tabela">
+          <thead>
+            <tr>
+              <th class="sortable" data-sort="ip">IP</th>
+              <th class="sortable" data-sort="nomes">nomes</th>
+              <th class="sortable" data-sort="portas">portas abertas</th>
+              <th>serviços (-sV)</th>
+              <th>interno</th>
+              <th>varredura</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="paginacao">
+        <button type="button" id="ips-page-prev" class="btn">← anterior</button>
+        <span id="ips-page-info"></span>
+        <button type="button" id="ips-page-next" class="btn">próxima →</button>
+      </div>
+    </div>
+  </section>
+
   <!-- ===================== achados ===================== -->
   <section id="tab-achados" role="tabpanel" aria-labelledby="tab-btn-achados" hidden>
     <div class="panel">
@@ -131,6 +185,20 @@
         <button type="button" id="achados-expandir" class="btn">expandir tudo</button>
       </div>
       <div id="achados-lista" class="achados-lista"></div>
+    </div>
+  </section>
+
+  <!-- ===================== mudanças ===================== -->
+  <section id="tab-mudancas" role="tabpanel" aria-labelledby="tab-btn-mudancas" hidden>
+    <div class="panel">
+      <div class="toolbar">
+        <label class="campo-diff">de <select id="diff-de" aria-label="Rodada de base"></select></label>
+        <span class="seta-diff" aria-hidden="true">→</span>
+        <label class="campo-diff">para <select id="diff-para" aria-label="Rodada comparada"></select></label>
+        <span id="diff-count" class="count" aria-live="polite"></span>
+      </div>
+      <div id="diff-aviso"></div>
+      <div id="diff-corpo"></div>
     </div>
   </section>
 </main>

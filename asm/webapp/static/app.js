@@ -16,9 +16,14 @@ const estado = {
   achados: [],
   achadosCarregados: false,
   sev: "",
+  ips: { q: "", nome: "", porta: "", interno: "", medido: "", sort: "ip", dir: "asc",
+         page: 1, size: 50, total: 0, pages: 1, carregado: false },
+  mud: { de: null, para: null, dados: null, carregado: false },
   host: "",          // deep link do dossiê aberto (#/…?host=…)
+  ip: "",            // deep link do dossiê de IP (#/…?ip=…)
   chartProv: null,
   debounce: null,
+  debounceIps: null,
   ultimoFoco: null,
 };
 
@@ -27,7 +32,7 @@ const estado = {
    &page&sev&host`. Trocar de filtro/aba/dossiê reescreve a URL (replaceState —
    sem poluir histórico); colar um link restaura tudo (hashchange). */
 
-const ROTAS = ["overview", "hosts", "achados"];
+const ROTAS = ["overview", "hosts", "ips", "achados", "mudancas"];
 
 function lerHash() {
   const bruto = location.hash.replace(/^#\/?/, "");
@@ -44,8 +49,22 @@ function lerHash() {
   h.sort = p.get("sort") || "label";
   h.dir = p.get("dir") === "desc" ? "desc" : "asc";
   h.page = Math.max(1, parseInt(p.get("page") || "1", 10) || 1);
+  const r = estado.ips;
+  r.q = p.get("ipq") || "";
+  r.nome = p.get("ipnome") || "";
+  r.porta = p.get("ipporta") || "";
+  r.interno = p.get("ipinterno") || "";
+  r.medido = p.get("ipmedido") || "";
+  r.sort = p.get("ipsort") || "ip";
+  r.dir = p.get("ipsdir") === "desc" ? "desc" : "asc";
+  r.page = Math.max(1, parseInt(p.get("ippage") || "1", 10) || 1);
+  const de = parseInt(p.get("de") || "", 10);
+  if (de) estado.mud.de = de;
+  const para = parseInt(p.get("para") || "", 10);
+  if (para) estado.mud.para = para;
   estado.sev = p.get("sev") || "";
   estado.host = p.get("host") || "";
+  estado.ip = p.get("ip") || "";
 }
 
 function paramsDaRota() {
@@ -61,8 +80,24 @@ function paramsDaRota() {
     if (h.dir !== "asc") p.set("dir", h.dir);
     if (h.page > 1) p.set("page", h.page);
   }
+  if (estado.tab === "ips") {
+    const r = estado.ips;
+    if (r.q) p.set("ipq", r.q);
+    if (r.nome) p.set("ipnome", r.nome);
+    if (r.porta) p.set("ipporta", r.porta);
+    if (r.interno) p.set("ipinterno", r.interno);
+    if (r.medido) p.set("ipmedido", r.medido);
+    if (r.sort !== "ip") p.set("ipsort", r.sort);
+    if (r.dir !== "asc") p.set("ipsdir", r.dir);
+    if (r.page > 1) p.set("ippage", r.page);
+  }
   if (estado.tab === "achados" && estado.sev) p.set("sev", estado.sev);
+  if (estado.tab === "mudancas") {
+    if (estado.mud.de) p.set("de", estado.mud.de);
+    if (estado.mud.para) p.set("para", estado.mud.para);
+  }
   if (estado.host) p.set("host", estado.host);
+  if (estado.ip) p.set("ip", estado.ip);
   return p;
 }
 
@@ -81,11 +116,20 @@ function aplicarRotaUI() {
   });
   $("#tab-overview").hidden = estado.tab !== "overview";
   $("#tab-hosts").hidden = estado.tab !== "hosts";
+  $("#tab-ips").hidden = estado.tab !== "ips";
   $("#tab-achados").hidden = estado.tab !== "achados";
+  $("#tab-mudancas").hidden = estado.tab !== "mudancas";
   $("#q").value = estado.hosts.q;
   $("#f-status").value = estado.hosts.status;
   $("#f-provider").value = estado.hosts.provider;
   $("#f-flag").value = estado.hosts.flag;
+  $("#ips-q").value = estado.ips.q;
+  $("#ips-nome").value = estado.ips.nome;
+  $("#ips-porta").value = estado.ips.porta;
+  $("#ips-interno").value = estado.ips.interno;
+  $("#ips-medido").value = estado.ips.medido;
+  if (estado.mud.de) $("#diff-de").value = String(estado.mud.de);
+  if (estado.mud.para) $("#diff-para").value = String(estado.mud.para);
   renderChipsSev();
 }
 
@@ -478,6 +522,92 @@ async function loadHosts() {
   renderHosts(data);
 }
 
+/* ---------------------------------------------------------------- roteamento de entidades
+   Um `entity_key` nem sempre tem dossiê: host: abre o dossiê de host; ip: e
+   service:<ip>:… abrem o dossiê de IP; domain/endpoint/ip_network ainda não
+   têm (fica como texto — nunca um link que 404). */
+
+function abrirEntidade(entity) {
+  if (!entity) return;
+  if (entity.startsWith("host:")) { openDossier(entity); return; }
+  if (entity.startsWith("ip:")) { openIpDossier(entity); return; }
+  if (entity.startsWith("service:")) {
+    // service:<ip>:<porta>/<proto> → dossiê do IP (rsplit no último dois-pontos:
+    // IPv6 tem colons no endereço, a porta é sempre o último segmento)
+    const resto = entity.slice("service:".length);
+    const idx = resto.lastIndexOf(":");
+    if (idx > 0) openIpDossier(`ip:${resto.slice(0, idx)}`);
+    return;
+  }
+}
+
+function bindAbrirEntidades(raiz) {
+  $$(".link-alvo[data-entity]", raiz).forEach((b) =>
+    b.addEventListener("click", (ev) => { ev.stopPropagation(); abrirEntidade(b.dataset.entity); }));
+}
+
+function linkEntidade(entity, label) {
+  if (entity.startsWith("host:") || entity.startsWith("ip:") || entity.startsWith("service:")) {
+    return `<button type="button" class="link-alvo" data-entity="${esc(entity)}" title="abrir dossiê">${esc(label)}</button>`;
+  }
+  return esc(label);
+}
+
+/* ---------------------------------------------------------------- ips (tela 7) */
+
+function renderIps(data) {
+  // igual aos hosts: o estado é a fonte do guard de paginação (§6.34)
+  estado.ips.total = data.total;
+  estado.ips.pages = data.pages;
+  estado.ips.page = data.page;
+  const tb = $("#tabela-ips tbody");
+  if (!data.itens.length) {
+    tb.innerHTML = `<tr><td colspan="6" class="vazio">nenhum IP com esses filtros</td></tr>`;
+  } else {
+    tb.innerHTML = data.itens.map((r) => `
+      <tr data-key="${esc(r.key)}" tabindex="0" role="button" aria-label="Abrir dossiê de IP ${esc(r.ip)}">
+        <td><span class="host mono">${esc(r.ip)}</span>${r.ptr ? `<br><span class="dim">${esc(r.ptr)}${r.ptr_promovido ? " (promovido)" : ""}</span>` : ""}</td>
+        <td>${r.nomes_total
+          ? `${r.nomes_total} nome(s)${r.nomes.length ? `<br><span class="dim">${esc(r.nomes.slice(0, 2).join(", "))}${r.nomes_total > 2 ? "…" : ""}</span>` : ""}`
+          : `<span class="dim">sem nome</span>`}</td>
+        <td class="mono">${r.portas_abertas.length ? esc(r.portas_abertas.join(", ")) : `<span class="dim">—</span>`}${r.portas_indeterminadas ? `<br><span class="dim" title="filtrado ≠ fechado: o perímetro derruba SYN">${r.portas_indeterminadas} indeterminada(s)</span>` : ""}</td>
+        <td>${r.servicos.length
+          ? `<div class="flags-cell">${r.servicos.map((s) => `<span class="mini-badge" title="${esc([s.state, s.service, s.product, s.version].filter(Boolean).join(" · "))}">${esc(s.porta)}${s.service ? " " + esc(s.service) : ""}${s.product ? " " + esc(s.product) : ""}</span>`).join("")}</div>`
+          : `<span class="dim">—</span>`}</td>
+        <td>${r.interno ? badge("b-danger", "interno") : `<span class="dim">público</span>`}</td>
+        <td>${r.medido === true
+          ? `<span class="mini-badge">varrido</span> <span class="mono dim">${esc(r.bloco)}</span>`
+          : r.medido === false
+            ? `<span class="dim">não varrido</span>`
+            : `<span class="dim">—</span>`}</td>
+      </tr>`).join("");
+  }
+  $("#ips-count").textContent = `${fmtNum(data.total)} IP(s) · rodada #${data.run}`;
+  const cov = data.cobertura || {};
+  $("#ips-cobertura").textContent = cov.enderecos
+    ? `espaço declarado: ${fmtNum(cov.enderecos)} endereço(s) (${(cov.faixas || []).join(", ")}) · blocos varridos: ${cov.blocos_sweep} · IPs com fato: ${fmtNum(cov.ips_com_fato)} · com porta aberta: ${cov.com_porta_aberta} · com PTR: ${cov.com_ptr}`
+    : `IPs com fato nesta rodada: ${fmtNum(cov.ips_com_fato)} · com porta aberta: ${cov.com_porta_aberta} · com PTR: ${cov.com_ptr}`;
+  $("#ips-page-info").textContent = `página ${data.page} de ${data.pages}`;
+  $("#ips-page-prev").disabled = data.page <= 1;
+  $("#ips-page-next").disabled = data.page >= data.pages;
+  $$("#tabela-ips th.sortable").forEach((th) => {
+    th.classList.toggle("sorted-asc", th.dataset.sort === estado.ips.sort && estado.ips.dir === "asc");
+    th.classList.toggle("sorted-desc", th.dataset.sort === estado.ips.sort && estado.ips.dir === "desc");
+  });
+}
+
+async function loadIps() {
+  const r = estado.ips;
+  const params = new URLSearchParams({
+    run: estado.run, q: r.q, nome: r.nome, porta: r.porta, interno: r.interno,
+    medido: r.medido, sort: r.sort, dir: r.dir, page: r.page, size: r.size,
+  });
+  $("#tabela-ips tbody").innerHTML = `<tr><td colspan="6" class="carregando">carregando IPs</td></tr>`;
+  const data = await apiGet(`/ips?${params}`);
+  estado.ips.carregado = true;
+  renderIps(data);
+}
+
 /* ---------------------------------------------------------------- dossiê (drawer) */
 
 function secaoHtml(sec) {
@@ -556,6 +686,7 @@ async function openDossier(key, silent) {
   const drawer = $("#drawer"), backdrop = $("#backdrop");
   if (!silent) {
     estado.host = key;
+    estado.ip = "";
     escreverHash();
   }
   estado.ultimoFoco = document.activeElement;
@@ -572,10 +703,133 @@ async function openDossier(key, silent) {
   }
 }
 
+async function openIpDossier(key, silent) {
+  const drawer = $("#drawer"), backdrop = $("#backdrop");
+  if (!silent) {
+    estado.ip = key;
+    estado.host = "";
+    escreverHash();
+  }
+  estado.ultimoFoco = document.activeElement;
+  $("#drawer-body").innerHTML = `<div class="carregando">carregando dossiê de IP</div>`;
+  $("#drawer-title").textContent = key;
+  drawer.hidden = false; backdrop.hidden = false;
+  requestAnimationFrame(() => { drawer.classList.add("show"); backdrop.classList.add("show"); });
+  $("#drawer-close").focus();
+  try {
+    const d = await apiGet(`/ip/${encodeURIComponent(key)}?run=${estado.run}`);
+    renderIpDossie(d);
+  } catch (e) {
+    $("#drawer-body").innerHTML = `<div class="banner">falha ao carregar: ${esc(e.message)}</div>`;
+  }
+}
+
+function renderIpDossie(d) {
+  const ip = d.ip;
+  $("#drawer-title").textContent = ip.ip;
+  const badges = [badge("b-muted", `rodada #${d.run.id}`)];
+  if (ip.interno) badges.push(badge("b-danger", "IP interno (não roteável)"));
+  if (ip.ptr_promovido) badges.push(badge("b-accent", "PTR promovido"));
+  if (ip.portas_abertas.length) badges.push(badge("b-warn", `${ip.portas_abertas.length} porta(s) aberta(s)`));
+  if (ip.medido === true) badges.push(badge("b-info", `bloco varrido`));
+  else if (ip.medido === false) badges.push(badge("b-muted", "bloco não varrido"));
+
+  const identificacao = `
+    <div class="secao"><h3>Identificação</h3>
+      <dl class="fatos">
+        <dt>IP</dt><dd class="mono">${esc(ip.ip)}</dd>
+        <dt>família</dt><dd>${esc(ip.family || "—")}</dd>
+        <dt>interno</dt><dd>${ip.interno ? "sim (não roteável — topologia vazando)" : "não"}</dd>
+      </dl>
+    </div>`;
+
+  const reverso = (ip.ptr || ip.ptr_veredito) ? `
+    <div class="secao"><h3>DNS reverso (PTR)</h3>
+      <dl class="fatos">
+        ${ip.ptr ? `<dt>PTR</dt><dd class="mono">${esc(ip.ptr)}</dd>` : ""}
+        ${ip.ptr_veredito ? `<dt>veredito ida-e-volta</dt><dd>${esc(ip.ptr_veredito)}</dd>` : ""}
+        ${ip.ptr_promovido ? `<dt>promovido</dt><dd>sim (política de promoção — D72)</dd>` : ""}
+      </dl>
+    </div>` : "";
+
+  const portas = `
+    <div class="secao"><h3>Portas e varredura</h3>
+      <dl class="fatos">
+        <dt>abertas</dt><dd class="chips">${ip.portas_abertas.length
+          ? ip.portas_abertas.map((p) => `<span class="mini-badge">${esc(p)}</span>`).join("")
+          : `<span class="dim">nenhuma registrada — se o bloco foi varrido é fato; senão, não foi medido</span>`}</dd>
+        <dt>indeterminadas</dt><dd>${ip.portas_indeterminadas
+          ? `${ip.portas_indeterminadas} porta(s) filtrada(s) — <strong>filtrado ≠ fechado</strong> (a rajada própria derruba SYN no perímetro)`
+          : "—"}</dd>
+        <dt>bloco</dt><dd class="mono">${esc(ip.bloco || "—")} ${ip.medido === true ? "(varrido)" : ip.medido === false ? "(não varrido)" : ""}</dd>
+        ${Object.keys(d.cobertura_bloco).length
+          ? `<dt>cobertura do bloco</dt><dd class="mono">${esc(Object.entries(d.cobertura_bloco).map(([k, v]) => `${rotAttr(k)}=${v}`).join(" · "))}</dd>`
+          : ""}
+      </dl>
+    </div>`;
+
+  const nomes = d.nomes.length ? `
+    <div class="secao"><h3>Nomes que apontam para cá (${d.nomes.length})</h3>
+      <div class="table-wrap"><table class="tabela compacta">
+        <thead><tr><th>nome</th><th>DNS</th><th>HTTP</th><th>provedor</th></tr></thead>
+        <tbody>${d.nomes.map((n) => `
+          <tr>
+            <td>${linkEntidade(n.key, n.label)}</td>
+            <td>${n.dns_status ? dnsBadge(n.dns_status) : "—"}</td>
+            <td class="mono">${esc(n.http_status || "—")}</td>
+            <td>${esc(n.provider || "—")}</td>
+          </tr>`).join("")}</tbody>
+      </table></div>
+    </div>` : "";
+
+  const servis = ip.servicos.length ? `
+    <div class="secao"><h3>Serviços medidos nas portas</h3>
+      ${ip.servicos.map((s) => `
+        <div class="prov-card">
+          <span class="step mono">${esc(s.porta)}/${esc(s.proto || "tcp")}</span>
+          <span class="dim">${esc([s.state && `state=${s.state}`, s.service && `service=${s.service}`, s.product && `product=${s.product}`, s.version && `version=${s.version}`, s.reason && `reason=${s.reason}`].filter(Boolean).join(" · "))}</span>
+          <span class="n"></span>
+        </div>`).join("")}
+    </div>` : "";
+
+  const historico = d.historico.length ? `
+    <div class="secao"><h3>Histórico (SCD2 — vigência por valor)</h3>
+      ${d.historico.slice(0, 40).map((h) => `
+        <div class="linha-timeline">
+          <span class="attr">${esc(rotAttr(h.attribute))}</span>
+          <span class="val">${esc(h.value)}</span>
+          <span class="quando">${h.valid_to_run == null ? "vigente" : `#${h.valid_from_run}..#${h.valid_to_run}`} · ${h.times_seen}×</span>
+        </div>`).join("")}
+      ${d.historico.length > 40 ? `<div class="dim">exibindo 40 de ${d.historico.length} spans</div>` : ""}
+    </div>` : "";
+
+  const provenance = d.provenance.length ? `
+    <div class="secao"><h3>Proveniência (quem mediu o quê nesta rodada)</h3>
+      ${d.provenance.map((p) => `
+        <div class="prov-card">
+          <span class="step">${esc(p.step)}</span>
+          <span class="dim">${esc(p.tool || "")}${p.tool_version ? ` ${esc(p.tool_version)}` : ""}</span>
+          ${etapaBadge(p.status)}
+          <span class="n">${fmtNum(p.obs)} fato(s)</span>
+        </div>`).join("")}
+    </div>` : "";
+
+  $("#drawer-body").innerHTML = `
+    <div class="dossie-badges">${badges.join("")}</div>
+    <div class="dossie-key">${esc(d.entity.entity_key)}</div>
+    ${identificacao}${reverso}${portas}${nomes}${servis}${historico}${provenance}
+    <div class="dica-sql">
+      Todo número acima é reconferível por SQL — invariante 10 do projeto:<br>
+      <code>asm sql "SELECT attribute, value FROM run_observations WHERE run_id = ${d.run.id} AND (entity_key = '${esc(d.entity.entity_key)}' OR entity_key LIKE 'service:${esc(ip.ip)}:%')"</code>
+    </div>`;
+  bindAbrirEntidades($("#drawer-body"));
+}
+
 function closeDossier(silent) {
   const drawer = $("#drawer"), backdrop = $("#backdrop");
   if (!silent) {
     estado.host = "";
+    estado.ip = "";
     escreverHash();
   }
   drawer.classList.remove("show"); backdrop.classList.remove("show");
@@ -640,7 +894,7 @@ function renderAchados() {
     h.setAttribute("aria-expanded", String(!aberto));
   }));
   $$(".link-alvo", el).forEach((b) =>
-    b.addEventListener("click", () => openDossier(b.dataset.key)));
+    b.addEventListener("click", () => abrirEntidade(b.dataset.key)));
 }
 
 async function loadAchados() {
@@ -649,6 +903,136 @@ async function loadAchados() {
   estado.achados = data.achados || [];
   estado.achadosCarregados = true;
   renderAchados();
+}
+
+/* ---------------------------------------------------------------- mudanças (tela 5)
+   View da mesma lógica do `asm diff` (invariante 10); o par é selecionável e a
+   tela AVISA quando o par não é comparável (D4: política/escopo são parte da
+   identidade da rodada — sem o aviso, o diff mede a medição, não o ambiente). */
+
+function rotuloRodada(r) {
+  return `#${r.id} · ${rotStatus(r.status)}${r.observations ? ` · ${fmtNum(r.observations)} obs` : ""}`;
+}
+
+async function loadMudancas() {
+  const selDe = $("#diff-de"), selPara = $("#diff-para");
+  if (selDe.options.length === 0 && estado.rodadas.length) {
+    const opts = estado.rodadas.map((r) => `<option value="${r.id}">${esc(rotuloRodada(r))}</option>`).join("");
+    selDe.innerHTML = opts;
+    selPara.innerHTML = opts;
+  }
+  if (!estado.mud.de || !estado.mud.para) {
+    // default: as duas rodadas COMPLETAS mais recentes (mais antiga → mais nova)
+    const completas = estado.rodadas.filter((r) => EH_COMPLETA(r.status) && r.observations > 0);
+    estado.mud.para = estado.mud.para || (completas[0] || {}).id || null;
+    estado.mud.de = estado.mud.de || (completas[1] || {}).id || estado.mud.para;
+  }
+  if (!estado.mud.de || !estado.mud.para) {
+    $("#diff-corpo").innerHTML = `<div class="vazio">sem rodadas medidas para comparar</div>`;
+    return;
+  }
+  selDe.value = String(estado.mud.de);
+  selPara.value = String(estado.mud.para);
+  $("#diff-corpo").innerHTML = `<div class="carregando">calculando diff #${estado.mud.de} → #${estado.mud.para} (rodadas grandes levam alguns segundos)</div>`;
+  const d = await apiGet(`/diff?de=${estado.mud.de}&para=${estado.mud.para}`);
+  estado.mud.dados = d;
+  estado.mud.carregado = true;
+  renderMudancas();
+}
+
+function renderMudancas() {
+  const d = estado.mud.dados;
+  if (!d) return;
+  const aviso = $("#diff-aviso");
+  const corpo = $("#diff-corpo");
+
+  if (d.same_run) {
+    aviso.innerHTML = "";
+    $("#diff-count").textContent = "";
+    corpo.innerHTML = `<div class="vazio">rodada #${d.para} comparada com ela mesma — escolha duas rodadas diferentes</div>`;
+    return;
+  }
+
+  if (d.comparabilidade && d.comparabilidade.length) {
+    aviso.innerHTML = `<div class="banner">⚠ par <strong>não comparável</strong>: `
+      + d.comparabilidade.map((c) => `${esc(c.campo)} (${esc(c.de)} → ${esc(c.para)})`).join(" · ")
+      + ` — este diff mede também a mudança de <strong>medição</strong>, não só a do ambiente (D4).</div>`;
+  } else {
+    aviso.innerHTML = `<div class="dim">par comparável: mesmo escopo, tier, política e vantage — o diff reflete o ambiente.</div>`;
+  }
+
+  const c = d.counts;
+  $("#diff-count").textContent =
+    `${fmtNum(c.entidades_novas)} nova(s) · ${fmtNum(c.entidades_removidas)} desaparecida(s) · ${fmtNum(c.atributos_alterados)} atributo(s) alterado(s)`;
+
+  const porTipo = Object.entries(d.por_tipo || {}).map(([tipo, v]) => `
+    <tr>
+      <td class="mono">${esc(tipo)}</td>
+      <td>${fmtNum(v.novos || 0)}</td>
+      <td>${fmtNum(v.desaparecidos || 0)}</td>
+      <td>${fmtNum(v.alterados || 0)}</td>
+    </tr>`).join("");
+
+  const porAttr = (d.por_atributo || []).map((a) =>
+    `<span class="mini-badge">${esc(rotAttr(a.atributo))} ${a.n}</span>`).join(" ");
+
+  const linhaNovo = (x) => `
+    <tr>
+      <td>${linkEntidade(x.entity, x.label)}</td>
+      <td class="mono dim">${esc(x.type)}</td>
+      <td class="mono">${esc(rotAttr(x.attribute))}=${esc(x.value)}</td>
+    </tr>`;
+  const linhaAlterado = (x) => `
+    <tr>
+      <td>${linkEntidade(x.entity, x.label)}</td>
+      <td class="mono">${esc(rotAttr(x.attribute))}</td>
+      <td class="mono">${x.single_swap
+        ? `${esc(x.removed[0])} → ${esc(x.added[0])}`
+        : `<span class="dim">−${esc(x.removed.join(", "))}</span> · <span>+${esc(x.added.join(", "))}</span>`}</td>
+    </tr>`;
+  const nota = (sec) => sec.total > sec.itens.length
+    ? `<div class="dim">exibindo ${sec.itens.length} de ${fmtNum(sec.total)}</div>` : "";
+
+  corpo.innerHTML = `
+    <div class="cards">
+      ${card(fmtNum(c.entidades_novas), "entidades novas")}
+      ${card(fmtNum(c.entidades_removidas), "desaparecidas")}
+      ${card(fmtNum(c.atributos_alterados), "atributos alterados")}
+      ${card(fmtNum(c.valores_novos), "valores novos")}
+      ${card(fmtNum(c.valores_removidos), "valores removidos")}
+      ${card(fmtNum(c.spans_abertos), "spans de vigência abertos")}
+    </div>
+    ${porTipo ? `
+      <div class="secao"><h3>Forma do diff por tipo de entidade</h3>
+        <div class="table-wrap"><table class="tabela compacta">
+          <thead><tr><th>tipo</th><th>novos</th><th>desaparecidos</th><th>alterados</th></tr></thead>
+          <tbody>${porTipo}</tbody>
+        </table></div>
+      </div>` : ""}
+    ${porAttr ? `<div class="secao"><h3>Atributos mais alterados</h3><div class="flags-cell">${porAttr}</div></div>` : ""}
+    <div class="secao"><h3>Entidades novas (${fmtNum(d.novos.total)})</h3>
+      ${d.novos.itens.length ? `
+        <div class="table-wrap"><table class="tabela compacta">
+          <thead><tr><th>entidade</th><th>tipo</th><th>fato</th></tr></thead>
+          <tbody>${d.novos.itens.map(linhaNovo).join("")}</tbody>
+        </table></div>${nota(d.novos)}` : `<div class="vazio">nenhuma</div>`}
+    </div>
+    <div class="secao"><h3>Entidades desaparecidas (${fmtNum(d.desaparecidos.total)})</h3>
+      ${d.desaparecidos.itens.length ? `
+        <div class="table-wrap"><table class="tabela compacta">
+          <thead><tr><th>entidade</th><th>tipo</th><th>último fato</th></tr></thead>
+          <tbody>${d.desaparecidos.itens.map(linhaNovo).join("")}</tbody>
+        </table></div>${nota(d.desaparecidos)}` : `<div class="vazio">nenhuma</div>`}
+    </div>
+    <div class="secao"><h3>Atributos que mudaram de conjunto (${fmtNum(d.alterados.total)})</h3>
+      ${d.alterados.itens.length ? `
+        <div class="table-wrap"><table class="tabela compacta">
+          <thead><tr><th>entidade</th><th>atributo</th><th>antes → depois (por conjunto — invariante 9)</th></tr></thead>
+          <tbody>${d.alterados.itens.map(linhaAlterado).join("")}</tbody>
+        </table></div>${nota(d.alterados)}` : `<div class="vazio">nenhum</div>`}
+    </div>
+    <div class="dim">observações medidas: rodada #${d.de} = ${fmtNum(d.observacoes.de)} · rodada #${d.para} = ${fmtNum(d.observacoes.para)} — reconferível por <code>asm diff --from ${d.de} --to ${d.para}</code></div>`;
+  bindAbrirEntidades(corpo);
 }
 
 /* ---------------------------------------------------------------- navegação */
@@ -668,12 +1052,25 @@ function trocarTab(nome) {
       renderAchados();
     }
   }
+  if (nome === "ips" && !estado.ips.carregado) {
+    loadIps().catch((e) => banner(`falha ao carregar IPs: ${e.message}`));
+  }
+  if (nome === "mudancas") {
+    if (!estado.mud.carregado) {
+      loadMudancas().catch((e) => banner(`falha ao carregar mudanças: ${e.message}`));
+    } else {
+      renderMudancas();
+    }
+  }
 }
 
 async function trocarRun(novoRun) {
   estado.run = novoRun;
   estado.hosts.page = 1;
   estado.achadosCarregados = false;
+  estado.ips.carregado = false;
+  estado.ips.page = 1;
+  estado.mud.carregado = false;  // o par default acompanha a lista de rodadas
   banner(null);
   escreverHash();
   try {
@@ -681,7 +1078,9 @@ async function trocarRun(novoRun) {
     avisoRodadaParcial();
     aplicarRotaUI();
     if (estado.tab === "hosts" && estado.hostsCarregados) await loadHosts();
+    if (estado.tab === "ips") await loadIps();
     if (estado.tab === "achados") await loadAchados();
+    if (estado.tab === "mudancas") await loadMudancas();
   } catch (e) {
     banner(`falha ao carregar rodada #${novoRun}: ${e.message}`);
   }
@@ -762,6 +1161,78 @@ function bindEvents() {
     if (tr) { ev.preventDefault(); openDossier(tr.dataset.key); }
   });
 
+  // ---- tela de IPs (mesmos padrões dos hosts: estado é a fonte do guard)
+  $("#ips-q").addEventListener("input", (ev) => {
+    clearTimeout(estado.debounceIps);
+    estado.debounceIps = setTimeout(() => {
+      estado.ips.q = ev.target.value.trim();
+      estado.ips.page = 1;
+      escreverHash();
+      loadIps().catch((e) => banner(`falha: ${e.message}`));
+    }, 250);
+  });
+
+  for (const [sel, chave] of [
+    ["#ips-nome", "nome"], ["#ips-porta", "porta"],
+    ["#ips-interno", "interno"], ["#ips-medido", "medido"],
+  ]) {
+    $(sel).addEventListener("change", (ev) => {
+      estado.ips[chave] = ev.target.value;
+      estado.ips.page = 1;
+      escreverHash();
+      loadIps().catch((e) => banner(`falha: ${e.message}`));
+    });
+  }
+
+  $$("#tabela-ips th.sortable").forEach((th) => th.addEventListener("click", () => {
+    const s = th.dataset.sort;
+    if (estado.ips.sort === s) estado.ips.dir = estado.ips.dir === "asc" ? "desc" : "asc";
+    else { estado.ips.sort = s; estado.ips.dir = "asc"; }
+    escreverHash();
+    loadIps().catch((e) => banner(`falha: ${e.message}`));
+  }));
+
+  $("#ips-page-prev").addEventListener("click", () => {
+    if (estado.ips.page > 1) { estado.ips.page--; escreverHash(); loadIps().catch((e) => banner(`falha: ${e.message}`)); }
+  });
+  $("#ips-page-next").addEventListener("click", () => {
+    if (estado.ips.page < estado.ips.pages) { estado.ips.page++; escreverHash(); loadIps().catch((e) => banner(`falha: ${e.message}`)); }
+  });
+
+  $("#ips-exportar").addEventListener("click", () => {
+    const p = new URLSearchParams();
+    if (estado.run) p.set("run", estado.run);
+    const r = estado.ips;
+    if (r.q) p.set("q", r.q);
+    if (r.nome) p.set("nome", r.nome);
+    if (r.porta) p.set("porta", r.porta);
+    if (r.interno) p.set("interno", r.interno);
+    if (r.medido) p.set("medido", r.medido);
+    p.set("sort", r.sort);
+    p.set("dir", r.dir);
+    location.href = `/api/ips.csv?${p.toString()}`;
+  });
+
+  $("#tabela-ips tbody").addEventListener("click", (ev) => {
+    const tr = ev.target.closest("tr[data-key]");
+    if (tr) openIpDossier(tr.dataset.key);
+  });
+  $("#tabela-ips tbody").addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter" && ev.key !== " ") return;
+    const tr = ev.target.closest("tr[data-key]");
+    if (tr) { ev.preventDefault(); openIpDossier(tr.dataset.key); }
+  });
+
+  // ---- tela de mudanças (par selecionável; deep link de/para)
+  for (const [sel, chave] of [["#diff-de", "de"], ["#diff-para", "para"]]) {
+    $(sel).addEventListener("change", (ev) => {
+      estado.mud[chave] = parseInt(ev.target.value, 10);
+      estado.mud.carregado = false;
+      escreverHash();
+      loadMudancas().catch((e) => banner(`falha: ${e.message}`));
+    });
+  }
+
   $("#drawer-close").addEventListener("click", () => closeDossier());
   $("#backdrop").addEventListener("click", () => closeDossier());
 
@@ -801,9 +1272,17 @@ function bindEvents() {
       if (!estado.achadosCarregados) loadAchados().catch((e) => banner(`falha: ${e.message}`));
       else renderAchados();
     }
+    if (estado.tab === "ips" && !estado.ips.carregado) {
+      loadIps().catch((e) => banner(`falha: ${e.message}`));
+    }
+    if (estado.tab === "mudancas") {
+      if (!estado.mud.carregado) loadMudancas().catch((e) => banner(`falha: ${e.message}`));
+      else renderMudancas();
+    }
     const drawerAberto = !$("#drawer").hidden;
     if (estado.host && !drawerAberto) openDossier(estado.host, true);
-    if (!estado.host && drawerAberto) closeDossier(true);
+    else if (estado.ip && !drawerAberto) openIpDossier(estado.ip, true);
+    else if (!estado.host && !estado.ip && drawerAberto) closeDossier(true);
   });
 }
 
@@ -882,8 +1361,13 @@ async function init() {
       estado.hostsCarregados = true;
       await loadHosts();
     }
+    // deep link direto (#/ips, #/mudancas): escreverHash usa replaceState, que
+    // NÃO dispara hashchange — cada aba lazy precisa do próprio ramo aqui
+    if (estado.tab === "ips") await loadIps();
     if (estado.tab === "achados") await loadAchados();
+    if (estado.tab === "mudancas") await loadMudancas();
     if (estado.host) openDossier(estado.host, true);
+    if (estado.ip) openIpDossier(estado.ip, true);
   } catch (e) {
     banner(`falha ao carregar: ${e.message}`);
   }

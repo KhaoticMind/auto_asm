@@ -365,6 +365,14 @@ main { padding: 18px 20px 40px; max-width: 1500px; margin: 0 auto; }
   border-radius: 8px;
 }
 
+/* ---------------------------------------------------------------- mudanças (tela 5) */
+
+.campo-diff { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.seta-diff { color: var(--faint); font-size: 14px; }
+#diff-aviso .banner { margin-bottom: 12px; }
+#diff-corpo .secao { margin-top: 16px; }
+#diff-corpo .cards { margin-bottom: 6px; }
+
 /* ---------------------------------------------------------------- achados */
 
 .chips-sev { display: flex; gap: 6px; flex-wrap: wrap; }

@@ -151,10 +151,14 @@ por host**: DNS, HTTP, TLS, endpoints, fingerprint, histórico de vigência e a
 proveniência de cada fato) e **achados** (lista priorizada com drill-down: alvo,
 evidência e SQL de reconferência — cada alvo abre o dossiê). A tela de ativos
 exporta **CSV com os filtros ativos** (todas as linhas do filtro, não só a
-página visível; `;` + BOM UTF-8, abre direto no Excel pt-BR). A URL carrega o
-estado (deep links): aba, rodada, filtros e dossiê aberto são compartilháveis.
-Rodadas parciais (em andamento, interrompidas, planejadas) são **anunciadas como
-tales** — a UI nunca apresenta medição incompleta como ambiente limpo.
+página visível; `;` + BOM UTF-8, abre direto no Excel pt-BR). A tela **IPs** é a
+visão de endereço (portas/serviços por IP, PTR, cobertura de bloco — medido ×
+não medido) e **Mudanças** navega o diff entre o par de rodadas escolhido,
+avisando quando o par não é comparável (escopo/tier/política). A URL carrega o
+estado (deep links): aba, rodada, filtros, par de rodadas e dossiê aberto são
+compartilháveis. Rodadas parciais (em andamento, interrompidas, planejadas) são
+**anunciadas como tales** — a UI nunca apresenta medição incompleta como
+ambiente limpo.
 Todo número da tela é reconferível por SQL — o relatório e a UI leem o mesmo banco.
 
 A interface é uma **camada opcional**: o núcleo continua sem dependências externas.

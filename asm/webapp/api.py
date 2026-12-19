@@ -8,7 +8,9 @@ conexão é aberta com ``mode=ro`` (``asm.webapp.open_readonly``).
 from __future__ import annotations
 
 import csv
+import ipaddress
 import io
+import json
 import logging
 import re
 from datetime import datetime, timezone
@@ -16,6 +18,8 @@ from typing import Any, Sequence
 
 from flask import Blueprint, Response, abort, current_app, g, jsonify, request
 
+from asm.diff import diff_runs
+from asm.keys import host_key
 from asm.ports import sensitive_label
 from asm.report import certificate_summary
 from asm.store import Store
@@ -672,6 +676,511 @@ def hosts() -> Any:
     return jsonify({
         "run": run_id, "total": total, "page": page, "pages": pages, "size": size,
         "itens": fatia,
+    })
+
+
+# ---------------------------------------------------------------- ips (tela 7)
+
+_IP_ATTRS = (
+    "family", "port_open", "port_indeterminado", "sweep_block",
+    "ptr", "ptr_veredito", "ptr_promovido", "ptr_in_scope_domain",
+)
+_SERVICE_ATTRS = ("state", "reason", "service", "product", "version", "cpe", "flag")
+
+
+def _prefixo_bloco(store: Store, run_id: int) -> int:
+    """Prefixo de bloco REGISTRADO NA RODADA (`nmap_sweep_block_prefix` — a política
+    da rodada, não a config de hoje): fallback 27."""
+    row = store.conn.execute(
+        "SELECT value FROM run_observations WHERE run_id = ? "
+        "AND attribute = 'nmap_sweep_block_prefix' LIMIT 1", (run_id,),
+    ).fetchone()
+    try:
+        return int(row["value"]) if row else 27
+    except (TypeError, ValueError):
+        return 27
+
+
+def _servicos_por_ip(store: Store, run_id: int) -> dict[str, dict[str, dict[str, str]]]:
+    """{ip: {porta: {porta, proto, state, service, product, version, ...}}} —
+    entidades `service:`. A chave é `service:<ip>:<porta>/<proto>`; o parse usa
+    rsplit no último dois-pontos (IPv6 tem colons no meio do endereço)."""
+    out: dict[str, dict[str, dict[str, str]]] = {}
+    qs = ",".join("?" * len(_SERVICE_ATTRS))
+    for r in store.conn.execute(
+        f"SELECT o.entity_key, o.attribute, o.value FROM run_observations o "
+        f"WHERE o.run_id = ? AND o.attribute IN ({qs})",
+        (run_id, *_SERVICE_ATTRS),
+    ):
+        key = r["entity_key"]
+        if not key.startswith("service:") or ":" not in key[len("service:") + 1:]:
+            continue
+        resto, porta_proto = key.rsplit(":", 1)
+        ip = resto.split(":", 1)[1]
+        porta, _, proto = porta_proto.partition("/")
+        serv = out.setdefault(ip, {}).setdefault(
+            porta, {"porta": porta, "proto": proto or "tcp"}
+        )
+        serv[r["attribute"]] = r["value"]
+    return out
+
+
+def _nomes_por_ip(store: Store, run_id: int) -> dict[str, list[str]]:
+    """Índice reverso: observações `a`/`aaaa` de hosts → {ip: [rótulos]}. Host
+    excluído não aparece (consistente com a tela de ativos); a evidência continua
+    nas observações — isso é uma view, não outra verdade."""
+    out: dict[str, list[str]] = {}
+    for r in store.conn.execute(
+        "SELECT e.label, o.value FROM run_observations o "
+        "JOIN entities e ON e.entity_key = o.entity_key "
+        "WHERE o.run_id = ? AND o.attribute IN ('a', 'aaaa') "
+        "  AND e.entity_type = 'host' AND e.exclusion_reason IS NULL",
+        (run_id,),
+    ):
+        out.setdefault(r["value"], []).append(r["label"])
+    return out
+
+
+def _espaco_declarado(store: Store, run_id: int) -> dict[str, Any]:
+    """Faixas declaradas do SNAPSHOT da rodada (não do arquivo de hoje): total de
+    endereços + CIDRs — a base do contador de cobertura da tela."""
+    row = store.conn.execute(
+        "SELECT scope_snapshot_json FROM runs WHERE id = ?", (run_id,)
+    ).fetchone()
+    try:
+        snap = json.loads(row["scope_snapshot_json"]) if row and row["scope_snapshot_json"] else {}
+    except ValueError:
+        snap = {}
+    total, faixas = 0, []
+    for c in snap.get("cidrs") or []:
+        try:
+            net = ipaddress.ip_network(str(c.get("range", "")), strict=False)
+        except ValueError:
+            continue
+        total += net.num_addresses
+        faixas.append(str(net))
+    return {"enderecos": total, "faixas": faixas}
+
+
+def _ips_fatos(store: Store, run_id: int) -> dict[str, Any]:
+    """A camada `ip:` da rodada: linhas por IP + cobertura.
+
+    COBERTURA × RESULTADO (invariante "não medido ≠ não existe"): fato por IP
+    (`port_open`) só existe quando algo abriu; "medido, nada aberto" sai do
+    marcador de bloco (`ip_network`/`nmap_sweep_block_done_v2`) com o prefixo
+    registrado na própria rodada. `medido=None` quando não dá para determiná-las.
+    """
+    prefixo = _prefixo_bloco(store, run_id)
+    pivot: dict[str, dict[str, list[str]]] = {}
+    qs = ",".join("?" * len(_IP_ATTRS))
+    for r in store.conn.execute(
+        f"SELECT e.label AS ip, o.attribute, o.value FROM run_observations o "
+        f"JOIN entities e ON e.entity_key = o.entity_key "
+        f"WHERE o.run_id = ? AND e.entity_type = 'ip' AND o.attribute IN ({qs})",
+        (run_id, *_IP_ATTRS),
+    ):
+        pivot.setdefault(r["ip"], {}).setdefault(r["attribute"], []).append(r["value"])
+
+    servis = _servicos_por_ip(store, run_id)
+    nomes = _nomes_por_ip(store, run_id)
+    blocos_medidos = {
+        r["value"] for r in store.conn.execute(
+            "SELECT o.value FROM run_observations o "
+            "JOIN entities e ON e.entity_key = o.entity_key "
+            "WHERE o.run_id = ? AND e.entity_type = 'ip_network' "
+            "AND o.attribute = 'nmap_sweep_block_done_v2'", (run_id,),
+        )
+    }
+
+    ips: dict[str, dict[str, Any]] = {}
+    for ip, d in sorted(pivot.items()):
+        abertas_raw = (d.get("port_open") or [""])[0]
+        portas = [p for p in abertas_raw.split(",") if p]
+        try:
+            indet = int((d.get("port_indeterminado") or ["0"])[0])
+        except ValueError:
+            indet = 0
+        bloco = (d.get("sweep_block") or [""])[0]
+        if not bloco:
+            try:
+                bloco = str(ipaddress.ip_network(f"{ip}/{prefixo}", strict=False))
+            except ValueError:
+                bloco = ""
+        medido: bool | None = (bloco in blocos_medidos) if bloco else None
+        interno = _ip_interno(ip)
+        nomes_ip = sorted(nomes.get(ip, []))
+        ptrs = d.get("ptr") or []
+        ips[ip] = {
+            "key": f"ip:{ip}",
+            "ip": ip,
+            "family": (d.get("family") or [""])[0],
+            "interno": interno,
+            "ptr": ptrs[0] if ptrs else "",
+            "ptr_veredito": (d.get("ptr_veredito") or [""])[0],
+            "ptr_promovido": (d.get("ptr_promovido") or [""])[0],
+            "portas_abertas": portas,
+            "portas_indeterminadas": indet,
+            "servicos": sorted(
+                servis.get(ip, {}).values(),
+                key=lambda s: int(s["porta"]) if s["porta"].isdigit() else 0,
+            ),
+            "nomes": nomes_ip[:20],
+            "nomes_total": len(nomes_ip),
+            "bloco": bloco,
+            "medido": medido,
+        }
+    cobertura = _espaco_declarado(store, run_id)
+    cobertura.update({
+        "ips_com_fato": len(ips),
+        "blocos_sweep": len(blocos_medidos),
+        "com_porta_aberta": sum(1 for i in ips.values() if i["portas_abertas"]),
+        "com_ptr": sum(1 for i in ips.values() if i["ptr"]),
+    })
+    return {"ips": ips, "cobertura": cobertura}
+
+
+def _ip_interno(ip: str) -> bool:
+    """Interno no vocabulário do projeto (RFC1918/CGNAT/ULA + loopback/link-local),
+    NÃO `is_private` do stdlib — que marca faixas especiais de documentação
+    (203.0.113/24 etc.) como privadas e poluiria o facet de "interno"."""
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    if a.version == 4:
+        return any(a in net for net in (
+            ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("172.16.0.0/12"),
+            ipaddress.ip_network("192.168.0.0/16"), ipaddress.ip_network("100.64.0.0/10"),
+        )) or a.is_loopback or a.is_link_local
+    return a.is_private  # IPv6: ULA fc00::/7 e especiais
+
+
+def _ip_ordenacao(ip: str) -> tuple[int, Any]:
+    try:
+        a = ipaddress.ip_address(ip)
+        return (a.version, a)
+    except ValueError:
+        return (2, ip)
+
+
+def _ips_filtrados(ips: dict[str, dict[str, Any]], args) -> list[dict[str, Any]]:
+    """Filtros/ordenação da tela de IPs — fonte única de `/ips` e `/ips.csv`
+    (o que se vê é o que se exporta; mesmo padrão dos hosts)."""
+    q = (args.get("q") or "").strip().lower()
+    nome = args.get("nome") or ""
+    porta = args.get("porta") or ""
+    interno = args.get("interno") or ""
+    medido = args.get("medido") or ""
+    sort = args.get("sort") or "ip"
+    reverse = args.get("dir") == "desc"
+
+    out = []
+    for row in ips.values():
+        if q and q not in row["ip"].lower():
+            continue
+        tem_nome = bool(row["ptr"] or row["nomes_total"])
+        if nome == "sim" and not tem_nome:
+            continue
+        if nome == "nao" and tem_nome:
+            continue
+        if porta == "sim" and not row["portas_abertas"]:
+            continue
+        if porta == "nao" and row["portas_abertas"]:
+            continue
+        if porta.isdigit() and porta not in row["portas_abertas"]:
+            continue
+        if interno == "sim" and not row["interno"]:
+            continue
+        if interno == "nao" and row["interno"]:
+            continue
+        if medido == "sim" and row["medido"] is not True:
+            continue
+        if medido == "nao" and row["medido"] is not False:
+            continue
+        out.append(row)
+
+    if sort == "portas":
+        keyfn = lambda r: (len(r["portas_abertas"]), r["ip"])  # noqa: E731
+    elif sort == "nomes":
+        keyfn = lambda r: (r["nomes_total"], r["ip"])  # noqa: E731
+    else:
+        keyfn = lambda r: _ip_ordenacao(r["ip"])  # noqa: E731
+    out.sort(key=keyfn, reverse=reverse)
+    return out
+
+
+@api.get("/ips")
+def ips_lista() -> Any:
+    store = _store()
+    run_id = _resolve_run(store)
+    try:
+        page = max(1, int(request.args.get("page", 1)))
+        size = min(200, max(10, int(request.args.get("size", 50))))
+    except ValueError:
+        abort(400, description="page/size devem ser inteiros")
+    dados = _ips_fatos(store, run_id)
+    itens = _ips_filtrados(dados["ips"], request.args)
+    total = len(itens)
+    pages = max(1, (total + size - 1) // size)
+    page = min(page, pages)
+    return jsonify({
+        "run": run_id, "total": total, "page": page, "pages": pages, "size": size,
+        "cobertura": dados["cobertura"],
+        "itens": itens[(page - 1) * size: page * size],
+    })
+
+
+@api.get("/ips.csv")
+def ips_csv() -> Response:
+    """Exportação da tela de IPs: todas as linhas com os filtros ativos.
+    Formato pt-BR igual ao dos ativos (`;` + BOM UTF-8)."""
+    store = _store()
+    run_id = _resolve_run(store)
+    dados = _ips_fatos(store, run_id)
+    itens = _ips_filtrados(dados["ips"], request.args)
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, delimiter=";", lineterminator="\r\n")
+    writer.writerow([
+        "ip", "familia", "interno", "ptr", "ptr_veredito", "ptr_promovido",
+        "portas_abertas", "portas_indeterminadas", "servicos",
+        "nomes_apontando", "bloco", "medido",
+    ])
+    medido_rot = {True: "sim", False: "não", None: "—"}
+    for r in itens:
+        servis = " | ".join(
+            " ".join(x for x in (
+                f"{s['porta']}/{s.get('proto', 'tcp')}",
+                s.get("service", ""), s.get("product", ""), s.get("version", ""),
+            ) if x.strip()).strip()
+            for s in r["servicos"]
+        )
+        nomes = ",".join(r["nomes"])
+        if r["nomes_total"] > len(r["nomes"]):
+            nomes += f" (+{r['nomes_total'] - len(r['nomes'])})"
+        writer.writerow([
+            r["ip"], r["family"], "sim" if r["interno"] else "não",
+            r["ptr"], r["ptr_veredito"], r["ptr_promovido"],
+            ",".join(r["portas_abertas"]), str(r["portas_indeterminadas"]),
+            servis, nomes, r["bloco"], medido_rot[r["medido"]],
+        ])
+    resp = Response("\ufeff" + buf.getvalue(), status=200)
+    resp.headers["Content-Type"] = "text/csv; charset=utf-8"
+    resp.headers["Content-Disposition"] = f'attachment; filename="ips-rodada-{run_id}.csv"'
+    return resp
+
+
+@api.get("/ip/<path:key>")
+def ip_dossie(key: str) -> Any:
+    """Dossiê de IP: identificação + cobertura de bloco, DNS reverso, nomes que
+    apontam para cá (com a medição de cada host), portas/serviços, histórico
+    SCD2 e proveniência (entidades `ip:` + `service:` deste IP)."""
+    store = _store()
+    run_id = _resolve_run(store)
+    entity = store.conn.execute(
+        "SELECT * FROM entities WHERE entity_key = ?", (key,)
+    ).fetchone()
+    if entity is None:
+        abort(404, description=f"entidade desconhecida: {key}")
+    ip = key.split(":", 1)[1] if key.startswith("ip:") else ""
+    dados = _ips_fatos(store, run_id)
+    row = dados["ips"].get(ip)
+    if row is None:
+        abort(404, description=f"IP sem fatos na rodada {run_id}: {ip}")
+
+    cobertura_bloco: dict[str, str] = {}
+    if row["bloco"]:
+        for r in store.conn.execute(
+            "SELECT o.attribute, o.value FROM run_observations o "
+            "JOIN entities e ON e.entity_key = o.entity_key "
+            "WHERE o.run_id = ? AND e.entity_type = 'ip_network' AND e.label = ?",
+            (run_id, row["bloco"]),
+        ):
+            cobertura_bloco[r["attribute"]] = r["value"]
+
+    historico = [
+        dict(r) for r in store.conn.execute(
+            "SELECT attribute, value, valid_from_run, valid_to_run, times_seen "
+            "FROM attribute_history WHERE entity_key = ? "
+            "ORDER BY attribute, valid_from_run", (key,),
+        )
+    ]
+
+    pad = f"service:{_like_escape(ip)}:%"
+    prov_rows = list(store.conn.execute(
+        "SELECT tr.id, tr.step, tr.tool, tr.tool_version, tr.status, tr.duration_ms, "
+        "       COUNT(*) AS obs "
+        "FROM run_observations o JOIN tool_runs tr ON tr.id = o.tool_run_id "
+        "WHERE o.run_id = ? AND (o.entity_key = ? OR o.entity_key LIKE ? ESCAPE '\\') "
+        "GROUP BY tr.id ORDER BY tr.id",
+        (run_id, key, pad),
+    ))
+    provenance = [dict(r) for r in prov_rows]
+    derivados = int(store.conn.execute(
+        "SELECT COUNT(*) FROM run_observations WHERE run_id = ? AND tool_run_id IS NULL "
+        "AND (entity_key = ? OR entity_key LIKE ? ESCAPE '\\')", (run_id, key, pad),
+    ).fetchone()[0])
+    if derivados:
+        provenance.append({
+            "id": None, "step": "derivação (normalize/annotate)", "tool": "asm",
+            "tool_version": None, "status": "derive", "duration_ms": None, "obs": derivados,
+        })
+
+    # nomes que apontam para cá, com a medição de cada host (link pro dossiê)
+    chaves = []
+    for rotulo in row["nomes"]:
+        try:
+            chaves.append(host_key(rotulo))
+        except Exception:
+            chaves.append("")
+    facts_por_host: dict[str, dict[str, str]] = {}
+    chaves_validas = [c for c in chaves if c]
+    if chaves_validas:
+        qs = ",".join("?" * len(chaves_validas))
+        for r in store.conn.execute(
+            f"SELECT entity_key, attribute, value FROM run_observations "
+            f"WHERE run_id = ? AND attribute IN ('dns_status', 'http_status', 'provider') "
+            f"AND entity_key IN ({qs})", (run_id, *chaves_validas),
+        ):
+            facts_por_host.setdefault(r["entity_key"], {})[r["attribute"]] = r["value"]
+    nomes_com_fatos = [
+        {"key": k, "label": rot, **facts_por_host.get(k, {})}
+        for k, rot in zip(chaves, row["nomes"])
+    ]
+
+    return jsonify({
+        "entity": {
+            "label": entity["label"], "entity_key": key,
+            "exclusion_reason": entity["exclusion_reason"],
+        },
+        "run": {"id": run_id},
+        "ip": row,
+        "cobertura_bloco": cobertura_bloco,
+        "nomes": nomes_com_fatos,
+        "historico": historico,
+        "provenance": provenance,
+    })
+
+
+# ---------------------------------------------------------------- mudanças (tela 5)
+
+def _valor_rodada(store: Store, run_id: int, attr: str) -> str:
+    row = store.conn.execute(
+        "SELECT value FROM run_observations WHERE run_id = ? AND attribute = ? LIMIT 1",
+        (run_id, attr),
+    ).fetchone()
+    return row["value"] if row else ""
+
+
+def _comparabilidade(store: Store, de: int, para: int) -> list[dict[str, Any]]:
+    """O que DIFERE entre duas rodadas — para a tela não passar diff de rodadas
+    incomparáveis por "o que mudou no ambiente" (D4: política é parte da
+    identidade da rodada; escopo é snapshot por rodada)."""
+    def meta(run_id: int) -> dict[str, str]:
+        row = store.conn.execute(
+            "SELECT r.tier_max, r.config_hash, r.scope_hash, s.name AS scope_name "
+            "FROM runs r JOIN scopes s ON s.id = r.scope_id WHERE r.id = ?",
+            (run_id,),
+        ).fetchone()
+        if row is None:
+            base = {"scope": "?", "tier": "?", "config": "?", "scope_hash": "?",
+                    "vantage": "?", "portas": "?"}
+        else:
+            base = {
+                "scope": row["scope_name"] or "", "tier": str(row["tier_max"]),
+                "config": (row["config_hash"] or "")[:12],
+                "scope_hash": (row["scope_hash"] or "")[:12],
+                "vantage": _valor_rodada(store, run_id, "vantage"),
+                "portas": _valor_rodada(store, run_id, "nmap_sweep_catalog"),
+            }
+        return base
+
+    a, b = meta(de), meta(para)
+    rotulos = [
+        ("scope", "escopo"), ("scope_hash", "snapshot de escopo"), ("tier", "tier"),
+        ("config", "config (hash)"), ("vantage", "vantage"),
+        ("portas", "política de portas"),
+    ]
+    out = []
+    for campo, rotulo in rotulos:
+        if a[campo] != b[campo]:
+            out.append({"campo": rotulo, "de": a[campo] or "—", "para": b[campo] or "—"})
+    return out
+
+
+@api.get("/diff")
+def diff_rodadas() -> Any:
+    """Mudanças N vs M — view da MESMA lógica do `asm diff` (invariante 10);
+    atributos comparados por CONJUNTO (invariante 9 — nunca valor-a-valor).
+
+    Listas vêm truncadas com total (diff de rodadas grandes tem milhares de
+    linhas); `por_tipo`/`por_atributo` dão a forma do diff mesmo assim.
+    """
+    store = _store()
+    completas = [
+        int(r["id"]) for r in store.conn.execute(
+            "SELECT id FROM runs WHERE status IN ('done', 'done_with_errors') ORDER BY id DESC"
+        )
+    ]
+    de = request.args.get("de", type=int)
+    para = request.args.get("para", type=int)
+    if de is None or para is None:
+        if len(completas) >= 2:
+            de, para = completas[1], completas[0]  # mais antiga → mais nova
+        elif completas:
+            de = para = completas[0]
+        else:
+            abort(404, description="sem rodadas medidas para comparar")
+    for rid in (de, para):
+        if not store.conn.execute("SELECT 1 FROM runs WHERE id = ?", (rid,)).fetchone():
+            abort(404, description=f"rodada inexistente: {rid}")
+
+    d = diff_runs(store, de, para)
+
+    por_tipo: dict[str, dict[str, int]] = {}
+    for nome, deltas in (
+        ("novos", d.added_entities),
+        ("desaparecidos", d.removed_entities),
+        ("alterados", d.changed),
+    ):
+        for delta in deltas:
+            tipo = getattr(delta, "entity_type", "?")
+            por_tipo.setdefault(tipo, {}).setdefault(nome, 0)
+            por_tipo[tipo][nome] += 1
+    por_atributo: dict[str, int] = {}
+    for c in d.changed:
+        por_atributo[c.attribute] = por_atributo.get(c.attribute, 0) + 1
+    top_attr = sorted(por_atributo.items(), key=lambda kv: (-kv[1], kv[0]))[:15]
+
+    # A amostra sai por PRIORIDADE DE TIPO, não pela ordem do SQL: num diff
+    # grande as primeiras linhas seriam todas `endpoint` (a camada mais
+    # volumosa) e os hosts/IPs — o que o analista investiga — ficariam atrás
+    # do corte. A ordenação é da view; `asm.diff` continua com a semântica
+    # de conjunto (invariante 9) intacta.
+    prioridade_tipo = {
+        "host": 0, "ip": 1, "service": 2, "domain": 3, "endpoint": 4, "ip_network": 5,
+    }
+
+    def ordena_por_relevancia(deltas: list) -> list:
+        return sorted(
+            deltas,
+            key=lambda x: (prioridade_tipo.get(x.entity_type, 9), x.label),
+        )
+
+    def amostra(deltas: list, n: int = 80) -> dict[str, Any]:
+        ordenados = ordena_por_relevancia(deltas)
+        return {"total": len(ordenados), "itens": [x.as_dict() for x in ordenados[:n]]}
+
+    return jsonify({
+        "de": de, "para": para, "same_run": d.same_run,
+        "counts": d.counts,
+        "comparabilidade": _comparabilidade(store, de, para),
+        "por_tipo": por_tipo,
+        "por_atributo": [{"atributo": a, "n": n} for a, n in top_attr],
+        "novos": amostra(d.added_entities),
+        "desaparecidos": amostra(d.removed_entities),
+        "alterados": amostra(d.changed, n=80),
+        "observacoes": {"de": d.observations_from, "para": d.observations_to},
     })
 
 
