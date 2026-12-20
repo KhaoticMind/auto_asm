@@ -180,24 +180,27 @@ main { padding: 18px 20px 40px; max-width: 1500px; margin: 0 auto; }
   background: var(--ok-dim); color: var(--ok);
 }
 
-/* digest prático (tela 5): cards expansíveis por classe de mudança */
-.digest-grid {
-  display: grid; gap: 10px;
-  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
-  margin-bottom: 14px;
+/* digest prático (tela 5): uma classe por aba, tabela em largura total
+   (acordeão dentro de card estreito escondia a tabela — pedido do analista) */
+.digest-tabs {
+  display: flex; gap: 4px; flex-wrap: wrap;
+  border-bottom: 1px solid var(--border-soft); margin-bottom: 12px;
 }
-.digest-card { padding: 0; }
-.digest-card > summary {
-  cursor: pointer; padding: 12px 15px;
-  display: flex; align-items: center; gap: 8px; list-style: none;
+.digest-tabs button {
+  background: none; border: none; cursor: pointer;
+  color: var(--muted); font: 600 13px var(--sans);
+  padding: 8px 12px 10px;
+  border-bottom: 2px solid transparent;
+  display: flex; align-items: center; gap: 6px;
+  transition: color .15s;
 }
-.digest-card > summary::-webkit-details-marker { display: none; }
-.digest-card > summary::before { content: "▸"; color: var(--faint); }
-.digest-card[open] > summary::before { content: "▾"; }
-.digest-card[open] > summary { border-bottom: 1px solid var(--border-soft); }
-.digest-porque { padding: 8px 15px 0; }
-.digest-card .table-wrap { padding: 8px 15px 13px; }
-.digest-card .vazio { padding: 8px 15px 13px; }
+.digest-tabs button:hover { color: var(--text); }
+.digest-tabs button.active { color: var(--accent); border-bottom-color: var(--accent); }
+.digest-painel { min-height: 60px; }
+.digest-painel .table-wrap { margin-bottom: 10px; }
+.digest-painel td { overflow-wrap: anywhere; }
+.digest-porque { margin-bottom: 6px; }
+.digest-ruido { margin-top: 14px; }
 
 /* ---------------------------------------------------------------- cards */
 

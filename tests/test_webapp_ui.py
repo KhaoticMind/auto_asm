@@ -51,8 +51,12 @@ class RenderHostsPaginacaoTest(unittest.TestCase):
         # + ruído contado à parte (nunca escondido)
         self.assertRegex(self.source, r"function digestHtml")
         self.assertRegex(self.source, r"Mudança prática — o que aconteceu de verdade")
-        self.assertRegex(self.source, r"digestHtml\(d\.pratica\)")
+        self.assertRegex(self.source, r"digestHtml\(pratica, estado\.mud\.classe\)")
         self.assertRegex(self.source, r"Ruído contado à parte")
+        # uma classe por ABA (tabela em largura total), não acordeão em card
+        self.assertRegex(self.source, r'class="digest-tabs"')
+        self.assertRegex(self.source, r"function digestPainelCorpo")
+        self.assertNotIn("digest-card", self.source)
         for titulo in ("Superfície nova", "Superfície perdida", "Rotação de endereços",
                        "Postura HTTP", "TLS (certs)", "Stack (server/tech/CDN)",
                        "Superfície medida (caminhos)"):
