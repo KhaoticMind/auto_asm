@@ -51,10 +51,12 @@ class RenderHostsPaginacaoTest(unittest.TestCase):
         # + ruído contado à parte (nunca escondido)
         self.assertRegex(self.source, r"function digestHtml")
         self.assertRegex(self.source, r"Mudança prática — o que aconteceu de verdade")
-        self.assertRegex(self.source, r"digestHtml\(pratica, estado\.mud\.classe\)")
+        self.assertRegex(self.source, r"digestHtml\(pratica, estado\.mud\.classe, d\)")
+        self.assertRegex(self.source, r"function diffBrutoHtml")
         self.assertRegex(self.source, r"Ruído contado à parte")
         # uma classe por ABA (tabela em largura total + paginação), não
-        # acordeão em card; ruído é aba própria
+        # acordeão em card; ruído e diff bruto são abas próprias (nada fica
+        # repetido embaixo de todas as abas)
         self.assertRegex(self.source, r'class="digest-tabs"')
         self.assertRegex(self.source, r"function digestPanelHtml")
         self.assertRegex(self.source, r"/diff/classe")
@@ -63,7 +65,7 @@ class RenderHostsPaginacaoTest(unittest.TestCase):
         for titulo in ("Superfície nova", "Desligou (virada)", "Não redescoberto",
                        "Rotação de endereços", "Postura HTTP", "TLS trocados",
                        "TLS vencendo", "Stack (server/tech/CDN)",
-                       "Superfície medida (caminhos)", "Ruído"):
+                       "Superfície medida (caminhos)", "Ruído", "Diff bruto"):
             self.assertIn(titulo, self.source)
 
     def test_status_de_rodada_traduzido_e_aviso_de_parcial(self) -> None:

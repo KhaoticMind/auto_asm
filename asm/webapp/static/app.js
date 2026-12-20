@@ -972,9 +972,10 @@ const DIGEST_DEFS = [
   ["stack", "Stack (server/tech/CDN)", "b-muted"],
   ["medida", "Superfície medida (caminhos)", "b-muted"],
   ["ruido", "Ruído", "b-muted"],
+  ["bruto", "Diff bruto", "b-muted"],
 ];
 
-function digestContagem(p, id) {
+function digestContagem(p, id, d) {
   switch (id) {
     case "nova": return p.superficie_nova.total;
     case "perdida-virou": return p.superficie_perdida.virou.total;
@@ -986,6 +987,10 @@ function digestContagem(p, id) {
     case "stack": return p.stack.total;
     case "medida": return p.medida.novos_vivos;
     case "ruido": return Object.values(p.ruido).reduce((a, b) => a + b, 0);
+    case "bruto": {
+      const c = (d && d.counts) || {};
+      return (c.entidades_novas || 0) + (c.entidades_removidas || 0) + (c.atributos_alterados || 0);
+    }
     default: return 0;
   }
 }
@@ -1100,70 +1105,8 @@ function digestPanelHtml(classe, meta, pratica) {
   return corpo + digestPager(meta);
 }
 
-async function loadDigestClasse(classe, pagina) {
-  const painel = $("#digest-painel");
-  if (!painel) return;
-  const d = estado.mud.dados;
-  if (classe === "ruido") {
-    painel.innerHTML = digestPanelHtml("ruido", null, d.pratica);
-    return;
-  }
-  painel.innerHTML = `<div class="carregando">carregando lista…</div>`;
-  try {
-    const meta = await apiGet(`/diff/classe?de=${d.de}&para=${d.para}`
-      + `&classe=${classe}&pagina=${pagina}&por_pagina=50`);
-    estado.mud.pagina = meta.pagina;
-    painel.innerHTML = digestPanelHtml(classe, meta, d.pratica);
-    bindAbrirEntidades(painel);
-    painel.querySelectorAll("[data-dpagina]").forEach((b) => b.addEventListener("click", () => {
-      loadDigestClasse(classe, parseInt(b.dataset.dpagina, 10));
-    }));
-  } catch (e) {
-    painel.innerHTML = `<div class="banner">falha ao carregar a lista: ${esc(e.message)}</div>`;
-  }
-}
-
-function digestHtml(p, classe) {
-  if (!p || !p.veredito) return "";
-  const v = p.veredito;
-  const botoes = DIGEST_DEFS.map(([id, rot, tom]) => `
-    <button type="button" role="tab" data-dclass="${id}" aria-selected="${id === classe}"
-      class="${id === classe ? "active" : ""}">${esc(rot)}
-      <span class="badge ${tom}">${fmtNum(digestContagem(p, id))}</span></button>`).join("");
-
-  return `
-    <div class="secao"><h3>Mudança prática — o que aconteceu de verdade</h3>
-      <div class="banner ${v.estavel ? "ok" : ""}"><strong>${v.estavel ? "Ambiente estável:" : "Movimento no ambiente:"}</strong> ${esc(v.texto)}</div>
-      <div class="digest-tabs" role="tablist" aria-label="Classes de mudança">${botoes}</div>
-      <div id="digest-painel" class="digest-painel"><div class="carregando">carregando lista…</div></div>
-    </div>`;
-}
-
-function renderMudancas() {
-  const d = estado.mud.dados;
-  if (!d) return;
-  const aviso = $("#diff-aviso");
-  const corpo = $("#diff-corpo");
-
-  if (d.same_run) {
-    aviso.innerHTML = "";
-    $("#diff-count").textContent = "";
-    corpo.innerHTML = `<div class="vazio">rodada #${d.para} comparada com ela mesma — escolha duas rodadas diferentes</div>`;
-    return;
-  }
-
-  if (d.comparabilidade && d.comparabilidade.length) {
-    aviso.innerHTML = `<div class="banner">⚠ par <strong>não comparável</strong>: `
-      + d.comparabilidade.map((c) => `${esc(c.campo)} (${esc(c.de)} → ${esc(c.para)})`).join(" · ")
-      + ` — este diff mede também a mudança de <strong>medição</strong>, não só a do ambiente (D4).</div>`;
-  } else {
-    aviso.innerHTML = `<div class="dim">par comparável: mesmo escopo, tier, política e vantage — o diff reflete o ambiente.</div>`;
-  }
-
+function diffBrutoHtml(d) {
   const c = d.counts;
-  $("#diff-count").textContent =
-    `${fmtNum(c.entidades_novas)} nova(s) · ${fmtNum(c.entidades_removidas)} desaparecida(s) · ${fmtNum(c.atributos_alterados)} atributo(s) alterado(s)`;
-
   const porTipo = Object.entries(d.por_tipo || {}).map(([tipo, v]) => `
     <tr>
       <td class="mono">${esc(tipo)}</td>
@@ -1192,13 +1135,8 @@ function renderMudancas() {
   const nota = (sec) => sec.total > sec.itens.length
     ? `<div class="dim">exibindo ${sec.itens.length} de ${fmtNum(sec.total)}</div>` : "";
 
-  const pratica = d.pratica || {};
-  if (pratica.veredito && !DIGEST_DEFS.some(([id]) => id === estado.mud.classe)) {
-    // default: primeira classe com movimento (o analista quer o sinal primeiro)
-    estado.mud.classe = (DIGEST_DEFS.find(([id]) => digestContagem(pratica, id) > 0)
-      || DIGEST_DEFS[0])[0];
-  }
-  corpo.innerHTML = digestHtml(pratica, estado.mud.classe) + `
+  return `
+    <div class="digest-porque dim">diferença bruta de conjuntos entre rodadas (mesma lógica do <code>asm diff</code>, invariante 9 — inclui caminhos históricos e mudanças de instrumento).</div>
     <div class="cards">
       ${card(fmtNum(c.entidades_novas), "entidades novas")}
       ${card(fmtNum(c.entidades_removidas), "desaparecidas")}
@@ -1235,8 +1173,87 @@ function renderMudancas() {
           <thead><tr><th>entidade</th><th>atributo</th><th>antes → depois (por conjunto — invariante 9)</th></tr></thead>
           <tbody>${d.alterados.itens.map(linhaAlterado).join("")}</tbody>
         </table></div>${nota(d.alterados)}` : `<div class="vazio">nenhum</div>`}
-    </div>
-    <div class="dim">observações medidas: rodada #${d.de} = ${fmtNum(d.observacoes.de)} · rodada #${d.para} = ${fmtNum(d.observacoes.para)} — reconferível por <code>asm diff --from ${d.de} --to ${d.para}</code></div>`;
+    </div>`;
+}
+
+async function loadDigestClasse(classe, pagina) {
+  const painel = $("#digest-painel");
+  if (!painel) return;
+  const d = estado.mud.dados;
+  if (classe === "ruido") {
+    painel.innerHTML = digestPanelHtml("ruido", null, d.pratica);
+    return;
+  }
+  if (classe === "bruto") {
+    painel.innerHTML = diffBrutoHtml(d);
+    bindAbrirEntidades(painel);
+    return;
+  }
+  painel.innerHTML = `<div class="carregando">carregando lista…</div>`;
+  try {
+    const meta = await apiGet(`/diff/classe?de=${d.de}&para=${d.para}`
+      + `&classe=${classe}&pagina=${pagina}&por_pagina=50`);
+    estado.mud.pagina = meta.pagina;
+    painel.innerHTML = digestPanelHtml(classe, meta, d.pratica);
+    bindAbrirEntidades(painel);
+    painel.querySelectorAll("[data-dpagina]").forEach((b) => b.addEventListener("click", () => {
+      loadDigestClasse(classe, parseInt(b.dataset.dpagina, 10));
+    }));
+  } catch (e) {
+    painel.innerHTML = `<div class="banner">falha ao carregar a lista: ${esc(e.message)}</div>`;
+  }
+}
+
+function digestHtml(p, classe, d) {
+  if (!p || !p.veredito) return "";
+  const v = p.veredito;
+  const botoes = DIGEST_DEFS.map(([id, rot, tom]) => `
+    <button type="button" role="tab" data-dclass="${id}" aria-selected="${id === classe}"
+      class="${id === classe ? "active" : ""}">${esc(rot)}
+      <span class="badge ${tom}">${fmtNum(digestContagem(p, id, d))}</span></button>`).join("");
+
+  return `
+    <div class="secao"><h3>Mudança prática — o que aconteceu de verdade</h3>
+      <div class="banner ${v.estavel ? "ok" : ""}"><strong>${v.estavel ? "Ambiente estável:" : "Movimento no ambiente:"}</strong> ${esc(v.texto)}</div>
+      <div class="digest-tabs" role="tablist" aria-label="Classes de mudança">${botoes}</div>
+      <div id="digest-painel" class="digest-painel"><div class="carregando">carregando lista…</div></div>
+    </div>`;
+}
+
+function renderMudancas() {
+  const d = estado.mud.dados;
+  if (!d) return;
+  const aviso = $("#diff-aviso");
+  const corpo = $("#diff-corpo");
+
+  if (d.same_run) {
+    aviso.innerHTML = "";
+    $("#diff-count").textContent = "";
+    corpo.innerHTML = `<div class="vazio">rodada #${d.para} comparada com ela mesma — escolha duas rodadas diferentes</div>`;
+    return;
+  }
+
+  if (d.comparabilidade && d.comparabilidade.length) {
+    aviso.innerHTML = `<div class="banner">⚠ par <strong>não comparável</strong>: `
+      + d.comparabilidade.map((c) => `${esc(c.campo)} (${esc(c.de)} → ${esc(c.para)})`).join(" · ")
+      + ` — este diff mede também a mudança de <strong>medição</strong>, não só a do ambiente (D4).</div>`;
+  } else {
+    aviso.innerHTML = `<div class="dim">par comparável: mesmo escopo, tier, política e vantage — o diff reflete o ambiente.</div>`;
+  }
+
+  const c = d.counts;
+  $("#diff-count").textContent =
+    `${fmtNum(c.entidades_novas)} nova(s) · ${fmtNum(c.entidades_removidas)} desaparecida(s) · ${fmtNum(c.atributos_alterados)} atributo(s) alterado(s)`;
+
+  const pratica = d.pratica || {};
+  if (pratica.veredito && !DIGEST_DEFS.some(([id]) => id === estado.mud.classe)) {
+    // default: primeira classe de SINAL com movimento (nunca abrir em ruído/bruto)
+    const sinais = DIGEST_DEFS.filter(([id]) => id !== "ruido" && id !== "bruto");
+    estado.mud.classe = (sinais.find(([id]) => digestContagem(pratica, id, d) > 0)
+      || DIGEST_DEFS[0])[0];
+  }
+  corpo.innerHTML = (pratica.veredito ? digestHtml(pratica, estado.mud.classe, d) : diffBrutoHtml(d))
+    + `<div class="dim">observações medidas: rodada #${d.de} = ${fmtNum(d.observacoes.de)} · rodada #${d.para} = ${fmtNum(d.observacoes.para)} — reconferível por <code>asm diff --from ${d.de} --to ${d.para}</code></div>`;
   bindAbrirEntidades(corpo);
   corpo.querySelectorAll(".digest-tabs button").forEach((b) => b.addEventListener("click", () => {
     estado.mud.classe = b.dataset.dclass;
@@ -1247,7 +1264,7 @@ function renderMudancas() {
     });
     loadDigestClasse(estado.mud.classe, 1);
   }));
-  loadDigestClasse(estado.mud.classe, estado.mud.pagina || 1);
+  if (pratica.veredito) loadDigestClasse(estado.mud.classe, estado.mud.pagina || 1);
 }
 
 /* ---------------------------------------------------------------- navegação */
