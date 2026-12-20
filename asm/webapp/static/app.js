@@ -940,6 +940,131 @@ async function loadMudancas() {
   renderMudancas();
 }
 
+/* ------------------------------------------------ digest prático (tela 5)
+
+   O diff bruto responde "qual é a diferença de conjuntos"; o analista pergunta
+   "o que aconteceu na prática?". `d.pratica` (asm/digest.py) classifica o mesmo
+   dado em classes acionáveis — superfície nova/perdida, rotação de endereços,
+   postura HTTP, TLS, stack, superfície medida — e conta o ruído À PARTE
+   (nunca esconde: critério 1 do projeto). */
+
+function digestCard(titulo, n, porQue, corpoHtml, tom) {
+  if (!n && !corpoHtml) return "";
+  return `
+    <details class="card digest-card">
+      <summary>
+        <strong>${esc(titulo)}</strong>
+        <span class="badge ${tom || "b-muted"}">${fmtNum(n)}</span>
+      </summary>
+      <div class="dim digest-porque">${esc(porQue)}</div>
+      ${corpoHtml || `<div class="vazio">nenhum</div>`}
+    </details>`;
+}
+
+function digestTabela(cols, linhas) {
+  if (!linhas.length) return "";
+  return `<div class="table-wrap"><table class="tabela compacta">
+    <thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
+    <tbody>${linhas.join("")}</tbody></table></div>`;
+}
+
+function digestHtml(p) {
+  if (!p || !p.veredito) return "";
+  const v = p.veredito;
+  const nota = (sec) => (sec && sec.total > sec.itens.length)
+    ? `<div class="dim digest-porque">exibindo ${sec.itens.length} de ${fmtNum(sec.total)}</div>` : "";
+
+  const linhasSn = p.superficie_nova.itens.map((x) => `
+    <tr>
+      <td>${linkEntidade("host:" + x.label, x.label)}</td>
+      <td class="mono dim">${esc(x.fonte || "—")}</td>
+      <td class="mono">${x.de
+        ? `${esc(x.de)} → ${esc(x.para)}`
+        : `<span class="dim">não descoberto na rodada anterior</span>`}</td>
+    </tr>`);
+
+  const perd = p.superficie_perdida;
+  const linhasVirou = perd.virou.itens.map((x) => `
+    <tr><td>${linkEntidade("host:" + x.label, x.label)}</td>
+        <td class="mono">${esc(x.de)} → ${esc(x.para)}</td></tr>`);
+  const linhasNrd = perd.nao_redescoberto.itens.map((x) => `
+    <tr><td>${linkEntidade("host:" + x.label, x.label)}</td>
+        <td class="dim">resolvia antes; não foi redescoberto — re-checar</td></tr>`);
+
+  const rot = p.rotacao;
+  const linhasRot = rot.itens.map((x) => `
+    <tr><td>${linkEntidade("host:" + x.label, x.label)}</td>
+        <td class="mono dim">${esc(x.de.join(", ") || "—")} → ${esc(x.para.join(", ") || "—")}</td>
+        <td class="mono">${esc(x.provedor)}</td></tr>`);
+
+  const linhasPost = p.postura.itens.map((x) => `
+    <tr><td>${linkEntidade(x.tipo + ":" + x.label, x.label)}</td>
+        <td class="mono dim">${esc(x.tipo)}</td>
+        <td class="mono">${esc(x.de)} → ${esc(x.para)}</td></tr>`);
+
+  const linhasTls = p.tls.trocados.itens.map((x) => `
+    <tr><td>${linkEntidade("host:" + x.label, x.label)}</td>
+        <td class="mono dim">${esc(x.de)} → ${esc(x.para)}</td></tr>`);
+  const linhasVenc = p.tls.vencendo.itens.map((x) => `
+    <tr><td>${linkEntidade("host:" + x.label, x.label)}</td>
+        <td><span class="badge ${x.dias < 0 ? "b-danger" : "b-warn"}">${x.dias < 0 ? `venceu há ${-x.dias}d` : `${x.dias}d`}</span></td></tr>`);
+
+  const linhasStack = p.stack.itens.map((x) => `
+    <tr><td>${linkEntidade("host:" + x.label, x.label)}</td>
+        <td class="mono dim">${esc(rotAttr(x.atributo))}</td>
+        <td class="mono">${esc(x.de)} → ${esc(x.para)}</td></tr>`);
+
+  const med = p.medida;
+  const linhasMed = med.itens.map((x) => `
+    <tr><td class="mono">${esc(x.label)}</td><td class="mono dim">${esc(x.kind)}</td></tr>`);
+  const chipsKinds = Object.entries(med.kinds)
+    .map(([k, n]) => `<span class="mini-badge">${esc(rotAttr(k))} ${fmtNum(n)}</span>`).join(" ");
+
+  const r = p.ruido;
+  const chipsRuido = [
+    ["caminhos históricos (não é medição)", r.caminhos_historicos],
+    ["chunks de bundle (deploy de front)", r.chunks_bundle],
+    ["troca de fonte passiva (medição)", r.fonte_descoberta],
+    ["nomes novos sem DNS", r.novos_sem_dns],
+    ["nomes sumidos sem DNS", r.desaparecidos_sem_dns],
+  ].filter(([, n]) => n).map(([t, n]) => `<span class="mini-badge">${esc(t)}: ${fmtNum(n)}</span>`).join(" ");
+
+  return `
+    <div class="secao"><h3>Mudança prática — o que aconteceu de verdade</h3>
+      <div class="banner ${v.estavel ? "ok" : ""}"><strong>${v.estavel ? "Ambiente estável:" : "Movimento no ambiente:"}</strong> ${esc(v.texto)}</div>
+      <div class="digest-grid">
+        ${digestCard("Superfície nova (passou a resolver)", p.superficie_nova.total,
+          "hosts que resolvem agora e não resolviam antes — viradas medidas nas duas rodadas primeiro (confiança).",
+          digestTabela(["host", "fonte da descoberta", "DNS"], linhasSn) + nota(p.superficie_nova), "b-ok")}
+        ${digestCard("Superfície perdida", perd.virou.total + perd.nao_redescoberto.total,
+          "virada medida nas duas rodadas = sinal de desligamento; não-redescoberto = fonte passiva pode ter mudado de humor — re-checar, não é alarme.",
+          (linhasVirou.length ? `<div class="digest-porque dim">viraram (medido):</div>` + digestTabela(["host", "DNS de → para"], linhasVirou) : "")
+          + (linhasNrd.length ? `<div class="digest-porque dim">não redescobertos (re-checar):</div>` + digestTabela(["host", ""], linhasNrd) : "")
+          + nota(perd.virou) + nota(perd.nao_redescoberto), "b-danger")}
+        ${digestCard("Rotação de endereços", rot.total,
+          "mesmo provedor = rotação esperada (AWS/CDN); faixa/provedor novo pede investigação.",
+          (rot.provedor_trocado.length
+            ? `<div class="digest-porque"><span class="mini-badge danger">provedor trocado: ${esc(rot.provedor_trocado.join(", "))}</span></div>` : "")
+          + digestTabela(["host", "antes → depois", "provedor"], linhasRot) + nota(rot), "b-muted")}
+        ${digestCard("Postura HTTP (flips de status)", p.postura.total,
+          "403→200 = bloqueio caiu; 200→404/410 = desligou; 200→403 = filtro novo. Mudança de status é mudança de postura.",
+          digestTabela(["entidade", "tipo", "status de → para"], linhasPost) + nota(p.postura), "b-warn")}
+        ${digestCard("TLS (certs)", p.tls.trocados.total + p.tls.vencendo.total,
+          "cert trocado = mudança de infra (ou takeover — conferir emissor); vencimento derivado na hora da view (inv. 15).",
+          (linhasTls.length ? `<div class="digest-porque dim">trocados:</div>` + digestTabela(["host", "emissor de → para"], linhasTls) : "")
+          + (linhasVenc.length ? `<div class="digest-porque dim">vencendo/vencidos:</div>` + digestTabela(["host", ""], linhasVenc) : ""), "b-warn")}
+        ${digestCard("Stack (server/tech/CDN)", p.stack.total,
+          "mudança de servidor/tecnologia/CDN = migração de infra — contexto para ler os demais cards.",
+          digestTabela(["host", "atributo", "de → para"], linhasStack) + nota(p.stack), "b-muted")}
+        ${digestCard("Superfície medida (caminhos)", med.novos_vivos,
+          "caminhos medidos nesta rodada que não existiam antes; históricos do wayback contam À PARTE (não é medição).",
+          (chipsKinds ? `<div class="digest-porque flags-cell">${chipsKinds}</div>` : "")
+          + digestTabela(["caminho", "tipo"], linhasMed) + nota(med), "b-muted")}
+      </div>
+      ${chipsRuido ? `<div class="secao"><h3>Ruído contado à parte (não é mudança de superfície)</h3><div class="flags-cell">${chipsRuido}</div></div>` : ""}
+    </div>`;
+}
+
 function renderMudancas() {
   const d = estado.mud.dados;
   if (!d) return;
@@ -993,7 +1118,7 @@ function renderMudancas() {
   const nota = (sec) => sec.total > sec.itens.length
     ? `<div class="dim">exibindo ${sec.itens.length} de ${fmtNum(sec.total)}</div>` : "";
 
-  corpo.innerHTML = `
+  corpo.innerHTML = digestHtml(d.pratica) + `
     <div class="cards">
       ${card(fmtNum(c.entidades_novas), "entidades novas")}
       ${card(fmtNum(c.entidades_removidas), "desaparecidas")}

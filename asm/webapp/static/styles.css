@@ -175,6 +175,29 @@ main { padding: 18px 20px 40px; max-width: 1500px; margin: 0 auto; }
   background: var(--danger-dim); color: var(--danger);
   border-radius: var(--radius); padding: 10px 14px; margin-bottom: 14px;
 }
+.banner.ok {
+  border-color: color-mix(in srgb, var(--ok) 40%, transparent);
+  background: var(--ok-dim); color: var(--ok);
+}
+
+/* digest prático (tela 5): cards expansíveis por classe de mudança */
+.digest-grid {
+  display: grid; gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  margin-bottom: 14px;
+}
+.digest-card { padding: 0; }
+.digest-card > summary {
+  cursor: pointer; padding: 12px 15px;
+  display: flex; align-items: center; gap: 8px; list-style: none;
+}
+.digest-card > summary::-webkit-details-marker { display: none; }
+.digest-card > summary::before { content: "▸"; color: var(--faint); }
+.digest-card[open] > summary::before { content: "▾"; }
+.digest-card[open] > summary { border-bottom: 1px solid var(--border-soft); }
+.digest-porque { padding: 8px 15px 0; }
+.digest-card .table-wrap { padding: 8px 15px 13px; }
+.digest-card .vazio { padding: 8px 15px 13px; }
 
 /* ---------------------------------------------------------------- cards */
 

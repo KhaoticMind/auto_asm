@@ -154,7 +154,10 @@ exporta **CSV com os filtros ativos** (todas as linhas do filtro, não só a
 página visível; `;` + BOM UTF-8, abre direto no Excel pt-BR). A tela **IPs** é a
 visão de endereço (portas/serviços por IP, PTR, cobertura de bloco — medido ×
 não medido) e **Mudanças** navega o diff entre o par de rodadas escolhido,
-avisando quando o par não é comparável (escopo/tier/política). A URL carrega o
+com **digest prático** no topo — veredito de uma linha + cards acionáveis
+(superfície nova/perdida, rotação de endereços, flips de postura HTTP, TLS,
+stack, superfície medida) e o ruído contado à parte — avisando quando o par
+não é comparável (escopo/tier/política). A URL carrega o
 estado (deep links): aba, rodada, filtros, par de rodadas e dossiê aberto são
 compartilháveis. Rodadas parciais (em andamento, interrompidas, planejadas) são
 **anunciadas como tales** — a UI nunca apresenta medição incompleta como

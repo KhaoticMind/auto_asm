@@ -19,6 +19,7 @@ from typing import Any, Sequence
 from flask import Blueprint, Response, abort, current_app, g, jsonify, request
 
 from asm.diff import diff_runs
+from asm.digest import digest_par
 from asm.keys import host_key
 from asm.ports import sensitive_label
 from asm.report import certificate_summary
@@ -1136,6 +1137,7 @@ def diff_rodadas() -> Any:
             abort(404, description=f"rodada inexistente: {rid}")
 
     d = diff_runs(store, de, para)
+    pratica = digest_par(store.conn, de, para)
 
     por_tipo: dict[str, dict[str, int]] = {}
     for nome, deltas in (
@@ -1181,6 +1183,7 @@ def diff_rodadas() -> Any:
         "desaparecidos": amostra(d.removed_entities),
         "alterados": amostra(d.changed, n=80),
         "observacoes": {"de": d.observations_from, "para": d.observations_to},
+        "pratica": pratica,
     })
 
 

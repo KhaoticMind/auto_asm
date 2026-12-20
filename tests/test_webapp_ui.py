@@ -45,6 +45,19 @@ class RenderHostsPaginacaoTest(unittest.TestCase):
         self.assertRegex(self.source, r"async function loadMudancas")
         self.assertRegex(self.source, r"function abrirEntidade")
 
+    def test_digest_pratico_na_tela_de_mudancas(self) -> None:
+        # a tela 5 mostra o digest prático ANTES do diff bruto: veredito +
+        # cards por classe (superfície, rotação, postura, TLS, stack, medida)
+        # + ruído contado à parte (nunca escondido)
+        self.assertRegex(self.source, r"function digestHtml")
+        self.assertRegex(self.source, r"Mudança prática — o que aconteceu de verdade")
+        self.assertRegex(self.source, r"digestHtml\(d\.pratica\)")
+        self.assertRegex(self.source, r"Ruído contado à parte")
+        for titulo in ("Superfície nova", "Superfície perdida", "Rotação de endereços",
+                       "Postura HTTP", "TLS (certs)", "Stack (server/tech/CDN)",
+                       "Superfície medida (caminhos)"):
+            self.assertIn(titulo, self.source)
+
     def test_status_de_rodada_traduzido_e_aviso_de_parcial(self) -> None:
         """Rodada parcial (interrompida/planned/running) não pode se passar por
         medição completa: status traduzido no seletor + aviso + achados que não

@@ -271,6 +271,16 @@ class WebappApiTest(_Base):
         # rodada inexistente → 404
         self.assertEqual(self.client.get("/api/diff?de=999&para=998").status_code, 404)
 
+    def test_diff_expoe_digest_pratico(self) -> None:
+        """/api/diff carrega o bloco `pratica` (asm/digest.py): veredito +
+        classes acionáveis + ruído contado — a tela 5 lê daqui."""
+        d = self.client.get(f"/api/diff?de={self.run_id}&para={self.run_id}").get_json()
+        p = d["pratica"]
+        self.assertIn("veredito", p)
+        self.assertTrue(p["veredito"]["estavel"])
+        self.assertIn("ruido", p)
+        self.assertIn("superficie_nova", p)
+
     def test_rounds_expoe_interrompida_sem_hijatar_default(self) -> None:
         """Rodada interrompida (kill no meio, fechado via finish_run) aparece no
         seletor com seu status — e não vira a visão default: rodada sem medição
