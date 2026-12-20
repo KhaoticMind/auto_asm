@@ -936,6 +936,8 @@ async function loadMudancas() {
   $("#diff-corpo").innerHTML = `<div class="carregando">calculando diff #${estado.mud.de} → #${estado.mud.para} (rodadas grandes levam alguns segundos)</div>`;
   const d = await apiGet(`/diff?de=${estado.mud.de}&para=${estado.mud.para}`);
   estado.mud.dados = d;
+  estado.mud.classe = null;   // par novo: aba default e página 1 de novo
+  estado.mud.pagina = 1;
   estado.mud.carregado = true;
   renderMudancas();
 }
@@ -955,112 +957,169 @@ function digestTabela(cols, linhas) {
     <tbody>${linhas.join("")}</tbody></table></div>`;
 }
 
-/* Uma classe por ABA, tabela em largura total no painel (o analista pediu:
-   acordeão dentro de card estreito escondia a tabela e não era ergonômico). */
+/* Uma classe por ABA, tabela em largura total e PAGINADA no painel: o analista
+   precisa conseguir ver TUDO que mudou (a lista completa vem de
+   `/api/diff/classe`, página por página). Ruído é aba própria — contado à
+   parte, nunca escondido (critério 1). */
 const DIGEST_DEFS = [
   ["nova", "Superfície nova", "b-ok"],
-  ["perdida", "Superfície perdida", "b-danger"],
+  ["perdida-virou", "Desligou (virada)", "b-danger"],
+  ["perdida-nrd", "Não redescoberto", "b-warn"],
   ["rotacao", "Rotação de endereços", "b-muted"],
   ["postura", "Postura HTTP", "b-warn"],
-  ["tls", "TLS (certs)", "b-warn"],
+  ["tls-trocados", "TLS trocados", "b-warn"],
+  ["tls-vencendo", "TLS vencendo", "b-warn"],
   ["stack", "Stack (server/tech/CDN)", "b-muted"],
   ["medida", "Superfície medida (caminhos)", "b-muted"],
+  ["ruido", "Ruído", "b-muted"],
 ];
 
 function digestContagem(p, id) {
   switch (id) {
     case "nova": return p.superficie_nova.total;
-    case "perdida": return p.superficie_perdida.virou.total + p.superficie_perdida.nao_redescoberto.total;
+    case "perdida-virou": return p.superficie_perdida.virou.total;
+    case "perdida-nrd": return p.superficie_perdida.nao_redescoberto.total;
     case "rotacao": return p.rotacao.total;
     case "postura": return p.postura.total;
-    case "tls": return p.tls.trocados.total + p.tls.vencendo.total;
+    case "tls-trocados": return p.tls.trocados.total;
+    case "tls-vencendo": return p.tls.vencendo.total;
     case "stack": return p.stack.total;
     case "medida": return p.medida.novos_vivos;
+    case "ruido": return Object.values(p.ruido).reduce((a, b) => a + b, 0);
     default: return 0;
   }
 }
 
-function digestPainelCorpo(p, classe) {
-  const nota = (sec) => (sec && sec.total > sec.itens.length)
-    ? `<div class="dim digest-porque">exibindo ${sec.itens.length} de ${fmtNum(sec.total)}</div>` : "";
-  const sub = (t) => `<div class="digest-porque dim">${esc(t)}</div>`;
-  const host = (x) => linkEntidade("host:" + x.label, x.label);
+function digestPager(meta) {
+  const paginas = Math.max(1, Math.ceil(meta.total / meta.por_pagina));
+  const ini = meta.total ? (meta.pagina - 1) * meta.por_pagina + 1 : 0;
+  const fim = Math.min(meta.pagina * meta.por_pagina, meta.total);
+  return `<div class="digest-pager">
+    <button type="button" data-dpagina="${meta.pagina - 1}" ${meta.pagina <= 1 ? "disabled" : ""}>‹ anterior</button>
+    <span class="dim">exibindo ${fmtNum(ini)}–${fmtNum(fim)} de ${fmtNum(meta.total)} · página ${meta.pagina}/${paginas}</span>
+    <button type="button" data-dpagina="${meta.pagina + 1}" ${meta.pagina >= paginas ? "disabled" : ""}>próxima ›</button>
+  </div>`;
+}
 
+/* painel de uma aba: `meta` é a página vinda de `/api/diff/classe`
+   (ou null para a aba de ruído, que é contagem estática do bloco principal). */
+function digestPanelHtml(classe, meta, pratica) {
+  const host = (x) => linkEntidade("host:" + x.label, x.label);
+  const sub = (t) => `<div class="digest-porque dim">${esc(t)}</div>`;
+  const resumoIps = (lst) => lst.length > 2
+    ? `${lst.slice(0, 2).join(", ")} +${lst.length - 2}`
+    : lst.join(", ") || "—";
+
+  if (classe === "ruido") {
+    const r = pratica.ruido;
+    const chips = [
+      ["caminhos históricos do wayback (não é medição)", r.caminhos_historicos],
+      ["chunks de bundle (deploy de front, ambos os lados)", r.chunks_bundle],
+      ["troca de fonte passiva (medição)", r.fonte_descoberta],
+      ["nomes novos sem DNS", r.novos_sem_dns],
+      ["nomes sumidos sem DNS", r.desaparecidos_sem_dns],
+    ].map(([t, n]) => `<span class="mini-badge">${esc(t)}: ${fmtNum(n)}</span>`).join(" ");
+    return sub("Ruído contado à parte (não é mudança de superfície): nada disto é mudança "
+      + "de superfície — é a fonte passiva mudando de humor, deploy de front ou medição "
+      + "que cobre mais/menos.")
+      + `<div class="flags-cell">${chips}</div>`;
+  }
+
+  const itens = meta.itens;
+  let corpo = "";
   switch (classe) {
     case "nova":
-      return sub("hosts que resolvem agora e não resolviam antes — viradas medidas nas duas rodadas primeiro (confiança).")
-        + digestTabela(["host", "fonte da descoberta", "DNS"], p.superficie_nova.itens.map((x) => `
+      corpo = sub("hosts que resolvem agora e não resolviam antes — viradas medidas nas duas rodadas primeiro (confiança).")
+        + digestTabela(["host", "fonte da descoberta", "DNS"], itens.map((x) => `
           <tr>
             <td>${host(x)}</td>
             <td class="mono dim">${esc(x.fonte || "—")}</td>
             <td class="mono">${x.de
               ? `${esc(x.de)} → ${esc(x.para)}`
               : `<span class="dim">não descoberto na rodada anterior</span>`}</td>
-          </tr>`)) + nota(p.superficie_nova);
-    case "perdida": {
-      const perd = p.superficie_perdida;
-      return (perd.virou.itens.length
-        ? sub("viraram (medido nas duas rodadas = sinal de desligamento):")
-          + digestTabela(["host", "DNS de → para"], perd.virou.itens.map((x) => `
-            <tr><td>${host(x)}</td><td class="mono">${esc(x.de)} → ${esc(x.para)}</td></tr>`))
-        : "")
-        + (perd.nao_redescoberto.itens.length
-          ? sub("não redescobertos (a fonte passiva pode ter mudado de humor — re-checar, não é alarme):")
-            + digestTabela(["host", ""], perd.nao_redescoberto.itens.map((x) => `
-              <tr><td>${host(x)}</td><td class="dim">resolvia antes; não foi redescoberto</td></tr>`))
-          : "") + nota(perd.virou) + nota(perd.nao_redescoberto);
-    }
-    case "rotacao": {
-      const rot = p.rotacao;
-      // lista de IP resumida: 12 AAAA da CloudFront numa célula virava tabela
-      // de 5.700px — o sinal é "trocou", não o inventário completo
-      const resumo = (lst) => lst.length > 2
-        ? `${lst.slice(0, 2).join(", ")} +${lst.length - 2}`
-        : lst.join(", ") || "—";
-      return (rot.provedor_trocado.length
-        ? `<div class="digest-porque"><span class="mini-badge danger">provedor trocado: ${esc(rot.provedor_trocado.join(", "))}</span></div>`
+          </tr>`));
+      break;
+    case "perdida-virou":
+      corpo = sub("virada medida nas duas rodadas = sinal de desligamento — investigar.")
+        + digestTabela(["host", "DNS de → para"], itens.map((x) => `
+          <tr><td>${host(x)}</td><td class="mono">${esc(x.de)} → ${esc(x.para)}</td></tr>`));
+      break;
+    case "perdida-nrd":
+      corpo = sub("resolvia antes e não foi redescoberto: a fonte passiva pode ter mudado de "
+        + "humor (§6.2/13) — re-checar, não é alarme.")
+        + digestTabela(["host", ""], itens.map((x) => `
+          <tr><td>${host(x)}</td><td class="dim">resolvia antes; não foi redescoberto</td></tr>`));
+      break;
+    case "rotacao":
+      corpo = (meta.extras.provedor_trocado.length
+        ? `<div class="digest-porque"><span class="mini-badge danger">provedor trocado: ${esc(meta.extras.provedor_trocado.join(", "))}</span></div>`
         : sub("mesmo provedor = rotação esperada (AWS/CDN); faixa/provedor novo pede investigação."))
-        + digestTabela(["host", "antes → depois", "provedor"], rot.itens.map((x) => `
+        + digestTabela(["host", "antes → depois", "provedor"], itens.map((x) => `
           <tr><td>${host(x)}</td>
-              <td class="mono dim">${esc(resumo(x.de))} → ${esc(resumo(x.para))}</td>
-              <td class="mono">${esc(x.provedor)}</td></tr>`)) + nota(rot);
-    }
+              <td class="mono dim">${esc(resumoIps(x.de))} → ${esc(resumoIps(x.para))}</td>
+              <td class="mono">${esc(x.provedor)}</td></tr>`));
+      break;
     case "postura":
-      return sub("403→200 = bloqueio caiu; 200→404/410 = desligou; 200→403 = filtro novo. Mudança de status é mudança de postura.")
-        + digestTabela(["entidade", "tipo", "status de → para"], p.postura.itens.map((x) => `
+      corpo = sub("403→200 = bloqueio caiu; 200→404/410 = desligou; 200→403 = filtro novo. Mudança de status é mudança de postura.")
+        + digestTabela(["entidade", "tipo", "status de → para"], itens.map((x) => `
           <tr><td>${linkEntidade(x.tipo + ":" + x.label, x.label)}</td>
               <td class="mono dim">${esc(x.tipo)}</td>
-              <td class="mono">${esc(x.de)} → ${esc(x.para)}</td></tr>`)) + nota(p.postura);
-    case "tls":
-      return (p.tls.trocados.itens.length
-        ? sub("cert trocado = mudança de infra (ou takeover — conferir emissor):")
-          + digestTabela(["host", "emissor de → para"], p.tls.trocados.itens.map((x) => `
-            <tr><td>${host(x)}</td><td class="mono dim">${esc(x.de)} → ${esc(x.para)}</td></tr>`))
-        : "")
-        + (p.tls.vencendo.itens.length
-          ? sub("vencendo/vencidos (dias derivados na hora da view — inv. 15):")
-            + digestTabela(["host", ""], p.tls.vencendo.itens.map((x) => `
-              <tr><td>${host(x)}</td>
-                  <td><span class="badge ${x.dias < 0 ? "b-danger" : "b-warn"}">${x.dias < 0 ? `venceu há ${-x.dias}d` : `${x.dias}d`}</span></td></tr>`))
-          : "") + nota(p.tls.trocados) + nota(p.tls.vencendo);
+              <td class="mono">${esc(x.de)} → ${esc(x.para)}</td></tr>`));
+      break;
+    case "tls-trocados":
+      corpo = sub("cert trocado = mudança de infra (ou takeover — conferir emissor).")
+        + digestTabela(["host", "emissor de → para"], itens.map((x) => `
+          <tr><td>${host(x)}</td><td class="mono dim">${esc(x.de)} → ${esc(x.para)}</td></tr>`));
+      break;
+    case "tls-vencendo":
+      corpo = sub("vencendo/vencidos (dias derivados na hora da view — inv. 15).")
+        + digestTabela(["host", ""], itens.map((x) => `
+          <tr><td>${host(x)}</td>
+              <td><span class="badge ${x.dias < 0 ? "b-danger" : "b-warn"}">${x.dias < 0 ? `venceu há ${-x.dias}d` : `${x.dias}d`}</span></td></tr>`));
+      break;
     case "stack":
-      return sub("mudança de servidor/tecnologia/CDN = migração de infra — contexto para ler os demais cards.")
-        + digestTabela(["host", "atributo", "de → para"], p.stack.itens.map((x) => `
+      corpo = sub("mudança de servidor/tecnologia/CDN = migração de infra — contexto para ler os demais cards.")
+        + digestTabela(["host", "atributo", "de → para"], itens.map((x) => `
           <tr><td>${host(x)}</td>
               <td class="mono dim">${esc(rotAttr(x.atributo))}</td>
-              <td class="mono">${esc(x.de)} → ${esc(x.para)}</td></tr>`)) + nota(p.stack);
+              <td class="mono">${esc(x.de)} → ${esc(x.para)}</td></tr>`));
+      break;
     case "medida": {
-      const med = p.medida;
-      const chipsKinds = Object.entries(med.kinds)
+      const chipsKinds = Object.entries(meta.extras.kinds)
         .map(([k, n]) => `<span class="mini-badge">${esc(rotAttr(k))} ${fmtNum(n)}</span>`).join(" ");
-      return sub("caminhos medidos nesta rodada que não existiam antes; históricos do wayback contam À PARTE (não é medição).")
+      corpo = sub("caminhos medidos nesta rodada que não existiam antes; históricos do "
+        + "wayback e chunks de bundle (deploy de front) contam À PARTE na aba Ruído.")
         + (chipsKinds ? `<div class="digest-porque flags-cell">${chipsKinds}</div>` : "")
-        + digestTabela(["caminho", "tipo"], med.itens.map((x) => `
-          <tr><td class="mono">${esc(x.label)}</td><td class="mono dim">${esc(x.kind)}</td></tr>`))
-        + nota(med);
+        + digestTabela(["caminho", "tipo"], itens.map((x) => `
+          <tr><td class="mono">${esc(x.label)}</td><td class="mono dim">${esc(x.kind)}</td></tr>`));
+      break;
     }
     default:
       return "";
+  }
+  return corpo + digestPager(meta);
+}
+
+async function loadDigestClasse(classe, pagina) {
+  const painel = $("#digest-painel");
+  if (!painel) return;
+  const d = estado.mud.dados;
+  if (classe === "ruido") {
+    painel.innerHTML = digestPanelHtml("ruido", null, d.pratica);
+    return;
+  }
+  painel.innerHTML = `<div class="carregando">carregando lista…</div>`;
+  try {
+    const meta = await apiGet(`/diff/classe?de=${d.de}&para=${d.para}`
+      + `&classe=${classe}&pagina=${pagina}&por_pagina=50`);
+    estado.mud.pagina = meta.pagina;
+    painel.innerHTML = digestPanelHtml(classe, meta, d.pratica);
+    bindAbrirEntidades(painel);
+    painel.querySelectorAll("[data-dpagina]").forEach((b) => b.addEventListener("click", () => {
+      loadDigestClasse(classe, parseInt(b.dataset.dpagina, 10));
+    }));
+  } catch (e) {
+    painel.innerHTML = `<div class="banner">falha ao carregar a lista: ${esc(e.message)}</div>`;
   }
 }
 
@@ -1071,21 +1130,12 @@ function digestHtml(p, classe) {
     <button type="button" role="tab" data-dclass="${id}" aria-selected="${id === classe}"
       class="${id === classe ? "active" : ""}">${esc(rot)}
       <span class="badge ${tom}">${fmtNum(digestContagem(p, id))}</span></button>`).join("");
-  const r = p.ruido;
-  const chipsRuido = [
-    ["caminhos históricos (não é medição)", r.caminhos_historicos],
-    ["chunks de bundle (deploy de front)", r.chunks_bundle],
-    ["troca de fonte passiva (medição)", r.fonte_descoberta],
-    ["nomes novos sem DNS", r.novos_sem_dns],
-    ["nomes sumidos sem DNS", r.desaparecidos_sem_dns],
-  ].filter(([, n]) => n).map(([t, n]) => `<span class="mini-badge">${esc(t)}: ${fmtNum(n)}</span>`).join(" ");
 
   return `
     <div class="secao"><h3>Mudança prática — o que aconteceu de verdade</h3>
       <div class="banner ${v.estavel ? "ok" : ""}"><strong>${v.estavel ? "Ambiente estável:" : "Movimento no ambiente:"}</strong> ${esc(v.texto)}</div>
       <div class="digest-tabs" role="tablist" aria-label="Classes de mudança">${botoes}</div>
-      <div id="digest-painel" class="digest-painel">${digestPainelCorpo(p, classe)}</div>
-      ${chipsRuido ? `<div class="digest-ruido"><div class="dim">Ruído contado à parte (não é mudança de superfície):</div><div class="flags-cell">${chipsRuido}</div></div>` : ""}
+      <div id="digest-painel" class="digest-painel"><div class="carregando">carregando lista…</div></div>
     </div>`;
 }
 
@@ -1195,12 +1245,9 @@ function renderMudancas() {
       x.classList.toggle("active", on);
       x.setAttribute("aria-selected", String(on));
     });
-    const painel = $("#digest-painel");
-    if (painel) {
-      painel.innerHTML = digestPainelCorpo(d.pratica, estado.mud.classe);
-      bindAbrirEntidades(painel);
-    }
+    loadDigestClasse(estado.mud.classe, 1);
   }));
+  loadDigestClasse(estado.mud.classe, estado.mud.pagina || 1);
 }
 
 /* ---------------------------------------------------------------- navegação */

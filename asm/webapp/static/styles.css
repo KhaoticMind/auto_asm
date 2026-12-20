@@ -200,7 +200,17 @@ main { padding: 18px 20px 40px; max-width: 1500px; margin: 0 auto; }
 .digest-painel .table-wrap { margin-bottom: 10px; }
 .digest-painel td { overflow-wrap: anywhere; }
 .digest-porque { margin-bottom: 6px; }
-.digest-ruido { margin-top: 14px; }
+.digest-pager {
+  display: flex; gap: 10px; align-items: center;
+  margin: 10px 0 4px;
+}
+.digest-pager button {
+  background: none; border: 1px solid var(--border-soft);
+  border-radius: var(--radius); color: var(--text);
+  font: 600 12.5px var(--sans); padding: 5px 12px; cursor: pointer;
+}
+.digest-pager button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.digest-pager button:disabled { opacity: .4; cursor: default; }
 
 /* ---------------------------------------------------------------- cards */
 

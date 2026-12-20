@@ -21,10 +21,6 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
-# Contagem sempre completa; LISTA truncada com o total (diff de rodadas grandes
-# tem dezenas de milhares de linhas — amostra é para investigar, não para ler).
-CAP_LISTA = 40
-
 # chunks de bundle com hash de conteúdo (chunk-ABCD1234.js, main-ABCD1234.js):
 # mudam a cada deploy de front — presença/ausência não é mudança de superfície.
 _CHUNK_RE = re.compile(r"(?:chunk-|[A-Za-z0-9]+-)[A-Z0-9]{8}\.(?:js|css)$")
@@ -66,8 +62,10 @@ def _dias_ate(iso: str | None) -> int | None:
     return (dt - datetime.now(timezone.utc)).days
 
 
-def _itens(itens: list[dict], cap: int = CAP_LISTA) -> dict[str, Any]:
-    return {"total": len(itens), "itens": itens[:cap]}
+def _itens(itens: list[dict]) -> dict[str, Any]:
+    # lista COMPLETA: a paginação é da view (`/api/diff/classe`); truncar aqui
+    # esconderia dados do analista (ele precisa conseguir ver tudo que mudou)
+    return {"total": len(itens), "itens": itens}
 
 
 def digest_par(conn, de: int, para: int) -> dict[str, Any]:
@@ -194,6 +192,10 @@ def digest_par(conn, de: int, para: int) -> dict[str, Any]:
     eps_novos = set(eps_para) - set(eps_de)
     historicos = {k for k in eps_novos if "sim" in eps_para[k].get("historico", set())}
     vivos = sorted(eps_novos - historicos)
+    # chunk de bundle NOVO também é ruído de deploy de front (mesma classe dos
+    # que sumiram) — conta no ruído, não na superfície medida
+    chunks_novos = sum(1 for k in vivos if _CHUNK_RE.search(k))
+    vivos = [k for k in vivos if not _CHUNK_RE.search(k)]
     kinds: dict[str, int] = {}
     for k in vivos:
         for kind in sorted(eps_para[k].get("endpoint_kind", set())) or ["—"]:
@@ -212,7 +214,7 @@ def digest_par(conn, de: int, para: int) -> dict[str, Any]:
     )
     ruido = {
         "caminhos_historicos": len(historicos),
-        "chunks_bundle": chunks,
+        "chunks_bundle": chunks + chunks_novos,
         "fonte_descoberta": fonte_churn,
         "novos_sem_dns": sum(1 for k in set(hosts_para) - set(hosts_de)
                              if "NOERROR" not in dns(hosts_para, k)),
@@ -242,13 +244,13 @@ def digest_par(conn, de: int, para: int) -> dict[str, Any]:
             "nao_redescoberto": _itens(nao_redescoberto),
         },
         "rotacao": {"total": len(rotacao), "mesmo_provedor": mesmo_provedor,
-                    "provedor_trocado": provedor_trocado[:CAP_LISTA],
-                    "itens": rotacao[:CAP_LISTA]},
+                    "provedor_trocado": provedor_trocado,
+                    "itens": rotacao},
         "postura": _itens(postura),
         "tls": {"trocados": _itens(tls_trocados), "vencendo": _itens(tls_vencendo)},
         "stack": _itens(stack),
         "medida": {"novos_vivos": len(vivos), "historicos": len(historicos),
                    "kinds": dict(sorted(kinds.items(), key=lambda kv: -kv[1])),
-                   "itens": medida_itens[:CAP_LISTA]},
+                   "itens": medida_itens},
         "ruido": ruido,
     }

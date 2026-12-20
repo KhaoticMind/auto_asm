@@ -1109,6 +1109,97 @@ def _comparabilidade(store: Store, de: int, para: int) -> list[dict[str, Any]]:
     return out
 
 
+# cache do digest por IDENTIDADE do banco (mtime + tamanho): rodada é
+# append-only, mas qualquer escrita (annotate, close) invalida — o cache
+# nunca serve dado velho. Um par por vez: o analista compara um par.
+_DIGEST_CACHE: dict[tuple, dict] = {}
+
+
+def _digest_cached(store, de: int, para: int) -> dict:
+    import os
+    row = store.conn.execute("PRAGMA database_list").fetchone()
+    path = row[2] if row else ""
+    try:
+        st = os.stat(path)
+        chave = (de, para, st.st_mtime_ns, st.st_size)
+    except OSError:
+        chave = (de, para, 0, 0)
+    d = _DIGEST_CACHE.get(chave)
+    if d is None:
+        d = digest_par(store.conn, de, para)
+        _DIGEST_CACHE.clear()
+        _DIGEST_CACHE[chave] = d
+    return d
+
+
+def _resumo_pratica(d: dict) -> dict:
+    """Veredito + contagens para o bloco principal; as LISTAS completas ficam
+    no endpoint paginado `/api/diff/classe` (a resposta principal não carrega
+    dezenas de milhares de linhas que a UI só mostra paginadas)."""
+    def sem(lista: dict) -> dict:
+        return {**lista, "itens": []}
+    out = dict(d)
+    out["superficie_nova"] = sem(d["superficie_nova"])
+    out["superficie_perdida"] = {
+        "virou": sem(d["superficie_perdida"]["virou"]),
+        "nao_redescoberto": sem(d["superficie_perdida"]["nao_redescoberto"]),
+    }
+    out["rotacao"] = {**d["rotacao"], "itens": []}
+    out["postura"] = sem(d["postura"])
+    out["tls"] = {"trocados": sem(d["tls"]["trocados"]),
+                  "vencendo": sem(d["tls"]["vencendo"])}
+    out["stack"] = sem(d["stack"])
+    out["medida"] = {**d["medida"], "itens": []}
+    return out
+
+
+_CLASSES_DIGEST = {
+    "nova": lambda d: (d["superficie_nova"]["total"], d["superficie_nova"]["itens"], {}),
+    "perdida-virou": lambda d: (d["superficie_perdida"]["virou"]["total"],
+                                d["superficie_perdida"]["virou"]["itens"], {}),
+    "perdida-nrd": lambda d: (d["superficie_perdida"]["nao_redescoberto"]["total"],
+                              d["superficie_perdida"]["nao_redescoberto"]["itens"], {}),
+    "rotacao": lambda d: (d["rotacao"]["total"], d["rotacao"]["itens"],
+                          {"mesmo_provedor": d["rotacao"]["mesmo_provedor"],
+                           "provedor_trocado": d["rotacao"]["provedor_trocado"]}),
+    "postura": lambda d: (d["postura"]["total"], d["postura"]["itens"], {}),
+    "tls-trocados": lambda d: (d["tls"]["trocados"]["total"], d["tls"]["trocados"]["itens"], {}),
+    "tls-vencendo": lambda d: (d["tls"]["vencendo"]["total"], d["tls"]["vencendo"]["itens"], {}),
+    "stack": lambda d: (d["stack"]["total"], d["stack"]["itens"], {}),
+    "medida": lambda d: (d["medida"]["novos_vivos"], d["medida"]["itens"],
+                         {"kinds": d["medida"]["kinds"]}),
+}
+
+
+@api.get("/diff/classe")
+def diff_classe() -> Any:
+    """Lista PAGINADA de uma classe do digest (painel da tela 5).
+
+    O analista precisa conseguir ver TUDO que mudou: contagem completa +
+    páginas de `por_pagina` itens. `classe` fora do catálogo é 404 honesto.
+    """
+    store = _store()
+    de = request.args.get("de", type=int)
+    para = request.args.get("para", type=int)
+    if de is None or para is None:
+        abort(404, description="informe de e para")
+    for rid in (de, para):
+        if not store.conn.execute("SELECT 1 FROM runs WHERE id = ?", (rid,)).fetchone():
+            abort(404, description=f"rodada inexistente: {rid}")
+    classe = request.args.get("classe", "nova")
+    if classe not in _CLASSES_DIGEST:
+        abort(404, description=f"classe desconhecida: {classe}")
+    pagina = max(1, int(request.args.get("pagina", 1)))
+    por_pagina = min(max(int(request.args.get("por_pagina", 50)), 1), 200)
+    total, itens, extra = _CLASSES_DIGEST[classe](_digest_cached(store, de, para))
+    ini = (pagina - 1) * por_pagina
+    return jsonify({
+        "de": de, "para": para, "classe": classe,
+        "total": total, "pagina": pagina, "por_pagina": por_pagina,
+        "itens": itens[ini:ini + por_pagina], "extras": extra,
+    })
+
+
 @api.get("/diff")
 def diff_rodadas() -> Any:
     """Mudanças N vs M — view da MESMA lógica do `asm diff` (invariante 10);
@@ -1137,7 +1228,7 @@ def diff_rodadas() -> Any:
             abort(404, description=f"rodada inexistente: {rid}")
 
     d = diff_runs(store, de, para)
-    pratica = digest_par(store.conn, de, para)
+    pratica = _resumo_pratica(_digest_cached(store, de, para))
 
     por_tipo: dict[str, dict[str, int]] = {}
     for nome, deltas in (

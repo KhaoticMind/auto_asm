@@ -271,6 +271,33 @@ class WebappApiTest(_Base):
         # rodada inexistente → 404
         self.assertEqual(self.client.get("/api/diff?de=999&para=998").status_code, 404)
 
+    def test_diff_classe_paginada(self) -> None:
+        """/api/diff/classe: lista por classe com contagem COMPLETA e páginas —
+        o analista precisa conseguir ver tudo que mudou, não uma amostra."""
+        # dois flips de postura medíveis nas duas rodadas
+        self.store.observe(self.run_id, "host:a.exemplo.com", "host", "http_status", "200",
+                           label="a.exemplo.com")
+        self.store.observe(self.run_id, "host:d.exemplo.com", "host", "http_status", "403",
+                           label="d.exemplo.com")
+        rid2 = self.store.start_run(self.scope, 1, config_hash="u", status="done")
+        for host, st in (("a.exemplo.com", "403"), ("d.exemplo.com", "200")):
+            self.store.observe(rid2, f"host:{host}", "host", "dns_status", "NOERROR", label=host)
+            self.store.observe(rid2, f"host:{host}", "host", "http_status", st, label=host)
+        self.conn.commit()
+
+        base = f"/api/diff/classe?de={self.run_id}&para={rid2}&classe=postura&por_pagina=1"
+        d1 = self.client.get(base + "&pagina=1").get_json()
+        self.assertEqual(d1["total"], 2)
+        self.assertEqual(len(d1["itens"]), 1)
+        d2 = self.client.get(base + "&pagina=2").get_json()
+        self.assertEqual(len(d2["itens"]), 1)
+        d3 = self.client.get(base + "&pagina=3").get_json()
+        self.assertEqual(d3["itens"], [])
+        # classe inexistente → 404 honesto
+        self.assertEqual(
+            self.client.get(f"/api/diff/classe?de={self.run_id}&para={rid2}&classe=x").status_code,
+            404)
+
     def test_diff_expoe_digest_pratico(self) -> None:
         """/api/diff carrega o bloco `pratica` (asm/digest.py): veredito +
         classes acionáveis + ruído contado — a tela 5 lê daqui."""
