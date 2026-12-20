@@ -214,12 +214,14 @@ ambiente isolado.
 
 **Carry-over entre rodadas**: a fonte passiva pisca entre rodadas, e uma rodada
 que depende só do que ela trouxe hoje transforma esse piscar em "desaparecido"
-falso. Antes do `dnsx` e do `endpoint_http`, o pipeline semeia candidatos da
-memória (`asm/carryover.py`): hosts já resolvidos em rodadas medidas anteriores
-que a fonte passiva não trouxe, e caminhos vivos de hosts vivos da rodada —
-**re-medidos** com procedência explícita (`source=carryover:run-N`); a memória
-nunca copia fato vivo. Aposentadoria em **dias** (`carryover_max_dead_days`,
-default 30): vida além da janela + medição negativa posterior tira o host da
+falso. Antes do `dnsx`, do `endpoint_http`, do `ptr_lookup` e do `nmap`, o
+pipeline semeia candidatos da memória (`asm/carryover.py`): hosts já
+resolvidos, caminhos vivos, IPs que já tiveram reverso e `(ip, porta)`
+abertos em rodadas anteriores — **re-medidos** com procedência explícita
+(`source=carryover:run-N`); a memória nunca copia fato vivo. IPs só em
+`ptr_lookup_mode=observed` e só em CIDR explícito; serviços só com o gate de
+TCP aprovado. Aposentadoria em **dias** (`carryover_max_dead_days`, default
+30): vida além da janela + medição negativa posterior tira o candidato da
 semente — nada é apagado, e se o ASM ficar parado além da janela nada aposenta
 no escuro (a próxima rodada re-mede).
 

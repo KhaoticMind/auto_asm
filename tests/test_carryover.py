@@ -13,11 +13,12 @@ import logging
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from asm.carryover import seed_endpoints, seed_hosts
+from asm.carryover import seed_endpoints, seed_hosts, seed_ips, seed_services
 from asm.config import ConfigError
 from tests.helpers import Sandbox
 
 _LOG = logging.getLogger("carryover-test")
+_CIDR = {"range": "52.10.20.0/26", "authorized_by": "ROE-TESTE-001"}
 
 
 def _z(dt: datetime) -> str:
@@ -175,12 +176,128 @@ class CarryoverTest(unittest.TestCase):
         saida = seed_endpoints(self.store, b, self.scope, self.cfg, _LOG)
         self.assertEqual(saida["seeded"], 0)
 
+    # ------------------------------------------------------------ ips (Entrega 2)
+
+    def _scope_cidr(self):
+        return self.sb.scope(domains=["exemplo.com"], cidrs=[_CIDR])
+
+    def _cfg_observed(self):
+        self.cfg.ptr_lookup_enabled = True
+        self.cfg.ptr_lookup_mode = "observed"
+        return self.cfg
+
+    def test_ips_com_reverso_e_remedidos_e_fora_de_cidr_fica_fora(self) -> None:
+        self._cfg_observed()
+        scope = self._scope_cidr()
+        a = self._run(5)
+        self._obs(a, "ip:52.10.20.5", "ip", "ptr", "nome.exemplo.com")
+        self._obs(a, "ip:52.10.21.5", "ip", "ptr", "fora.exemplo.com")  # fora do CIDR
+        b = self._run(0)
+        self._obs(b, "host:algo.exemplo.com", "host", "a", "52.10.20.6")  # conhecido agora
+        self._obs(a, "ip:52.10.20.6", "ip", "ptr", "outro.exemplo.com")
+        saida = seed_ips(self.store, b, scope, self.cfg, _LOG)
+        self.assertEqual(saida["seeded"], 1)
+        self.assertEqual(self._source_de(b, "ip:52.10.20.5"), "carryover:run-%d" % a)
+        self.assertIsNone(self._source_de(b, "ip:52.10.20.6"))  # já conhecido nesta rodada
+        self.assertEqual(self.store.run_stats(b)["carryover"].get("ips_seeded"), "1")
+
+    def test_ips_aposenta_com_exercicio_sem_reverso_e_janela(self) -> None:
+        self._cfg_observed()
+        self.cfg.carryover_max_dead_days = 30
+        scope = self._scope_cidr()
+        a = self._run(40)
+        self._obs(a, "ip:52.10.20.5", "ip", "ptr", "nome.exemplo.com")
+        d = self._run(0)  # ptr_lookup exercido (outro IP respondeu), este IP silente
+        self._obs(d, "ip:52.10.20.6", "ip", "ptr", "outro.exemplo.com")
+        e = self._run(0)
+        saida = seed_ips(self.store, e, scope, self.cfg, _LOG)
+        self.assertEqual((saida["seeded"], saida["retired"]), (1, 1))  # .6 semeia, .5 aposenta
+        self.cfg.carryover_max_dead_days = 90
+        saida2 = seed_ips(self.store, e, scope, self.cfg, _LOG)
+        self.assertEqual(saida2["retired"], 0)
+
+    def test_ips_modo_declared_nao_semeia(self) -> None:
+        self.cfg.ptr_lookup_enabled = True
+        self.cfg.ptr_lookup_mode = "declared"  # espaço inteiro já é varrido por bloco
+        a = self._run(5)
+        self._obs(a, "ip:52.10.20.5", "ip", "ptr", "nome.exemplo.com")
+        b = self._run(0)
+        self.assertEqual(seed_ips(self.store, b, self._scope_cidr(), self.cfg, _LOG)["seeded"], 0)
+
+    def test_ptr_lookup_alvos_incluem_carryover(self) -> None:
+        from types import SimpleNamespace
+
+        from asm.collectors.ptr_lookup import PtrLookupCollector
+
+        self._cfg_observed()
+        self.cfg.ptr_lookup_observed_runs = 0  # janela zerada: só a marca de carry-over traz o IP
+        scope = self._scope_cidr()
+        a = self._run(5)
+        self._obs(a, "ip:52.10.20.5", "ip", "ptr", "nome.exemplo.com")
+        b = self._run(0)
+        seed_ips(self.store, b, scope, self.cfg, _LOG)
+        ctx = SimpleNamespace(store=self.store, scope=scope, run_id=b,
+                              cfg=self.cfg, logger=_LOG)
+        self.assertIn("52.10.20.5", PtrLookupCollector()._alvos_observados(ctx))
+
+    # ------------------------------------------------------------ services (Entrega 2)
+
+    def test_services_abertos_voltam_para_fila_do_nmap(self) -> None:
+        from types import SimpleNamespace
+
+        from asm.collectors.nmap import NmapCollector
+
+        scope = self._scope_cidr()
+        a = self._run(5)
+        self._obs(a, "service:52.10.20.5:443/tcp", "service", "state", "open")
+        self._obs(a, "service:52.10.20.6:445/tcp", "service", "state", "open")
+        self._obs(a, "service:52.10.21.5:443/tcp", "service", "state", "open")  # fora do CIDR
+        b = self._run(0)
+        self._obs(b, "service:52.10.20.5:443/tcp", "service", "state", "open")  # já aberta agora
+        saida = seed_services(self.store, b, scope, self.cfg, _LOG)
+        self.assertEqual(saida["seeded"], 1)
+        self.assertEqual(self._source_de(b, "service:52.10.20.6:445/tcp"),
+                         "carryover:run-%d" % a)
+        ctx = SimpleNamespace(store=self.store, scope=scope, run_id=b,
+                              cfg=self.cfg, logger=_LOG)
+        self.assertIn(("52.10.20.6", 445), NmapCollector().services(ctx))
+
+    def test_services_aposenta_com_resonda_negativa_e_janela(self) -> None:
+        self.cfg.carryover_max_dead_days = 30
+        scope = self._scope_cidr()
+        a = self._run(40)
+        self._obs(a, "service:52.10.20.5:443/tcp", "service", "state", "open")
+        d = self._run(0)  # re-sonda posterior, sem abertura
+        self._obs(d, "service:52.10.20.5:443/tcp", "service", "nmap_identify_attempt", "443")
+        e = self._run(0)
+        saida = seed_services(self.store, e, scope, self.cfg, _LOG)
+        self.assertEqual((saida["seeded"], saida["retired"]), (0, 1))
+        self.cfg.carryover_max_dead_days = 90
+        self.assertEqual(seed_services(self.store, e, scope, self.cfg, _LOG)["retired"], 0)
+
+    def test_services_sem_resonda_negativa_nao_aposenta(self) -> None:
+        self.cfg.carryover_max_dead_days = 30
+        a = self._run(40)
+        self._obs(a, "service:52.10.20.5:443/tcp", "service", "state", "open")
+        b = self._run(0)
+        saida = seed_services(self.store, b, self._scope_cidr(), self.cfg, _LOG)
+        self.assertEqual((saida["seeded"], saida["retired"]), (1, 0))
+
+    def test_services_dry_run_nao_escreve(self) -> None:
+        a = self._run(5)
+        self._obs(a, "service:52.10.20.5:443/tcp", "service", "state", "open")
+        b = self._run(0)
+        saida = seed_services(self.store, b, self._scope_cidr(), self.cfg, _LOG, dry_run=True)
+        self.assertEqual(saida["seeded"], 1)
+        self.assertIsNone(self._source_de(b, "service:52.10.20.5:443/tcp"))
+
     # ------------------------------------------------------------ config
 
     def test_validacao_carryover(self) -> None:
         cfg = self.sb.write_config()
         self.assertTrue(cfg.carryover_enabled)
         self.assertEqual(cfg.carryover_max_dead_days, 30)
+        self.assertEqual(cfg.carryover_layers, "hosts,endpoints,ips,services")
         cfg.carryover_layers = "hosts,x"
         with self.assertRaises(ConfigError):
             cfg.validate()

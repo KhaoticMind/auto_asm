@@ -153,6 +153,27 @@ class PtrLookupCollector(Collector):
 
     def _alvos_observados(self, ctx: CollectorContext) -> list[str]:
         alvos = self._ips_das_rodadas(ctx)
+        # carry-over (D88, Entrega 2): IPs que já tiveram reverso e saíram da
+        # janela de rodadas recentes voltam para a consulta — re-medir, não
+        # copiar o reverso antigo. A marca é escrita por `seed_ips` antes
+        # deste passo; o filtro de escopo é o mesmo (CIDR explícito).
+        extra = []
+        for (key,) in ctx.store.conn.execute(
+            "SELECT DISTINCT entity_key FROM run_observations "
+            "WHERE run_id = ? AND attribute = 'source' AND value LIKE 'carryover:%' "
+            "AND entity_key LIKE 'ip:%'", (ctx.run_id,),
+        ):
+            try:
+                ip = canon_ip(key.split(":", 1)[1])
+            except (ValueError, IndexError):
+                continue
+            if ":" not in ip and ctx.scope.ip_in_scope(ip) and ip not in alvos:
+                extra.append(ip)
+        if extra:
+            ctx.logger.info(
+                "%s: %d IP(s) de carry-over entram na consulta de reverso",
+                self.name, len(extra))
+        alvos = sorted(set(alvos) | set(extra))
         self._alvos = len(alvos)
         return alvos
 

@@ -427,7 +427,7 @@ class Config:
     # carry-over entre rodadas (memória de candidatos; medição sempre fresca)
     carryover_enabled: bool = True
     carryover_max_dead_days: int = 30    # janela em DIAS (não em rodadas)
-    carryover_layers: str = "hosts,endpoints"  # +ips,services na Entrega 2
+    carryover_layers: str = "hosts,endpoints,ips,services"
     nmap_sweep_enabled: bool = True
     nmap_sweep_block_prefix: int = 27        # 32 IPs por bloco (unidade de retomada)
     nmap_sweep_ports: str = "full"           # todas as portas TCP
@@ -866,7 +866,7 @@ EXAMPLE_CONFIG: dict = {
     "wayback_step_timeout_s": 3600,
     "carryover_enabled": True,
     "carryover_max_dead_days": 30,
-    "carryover_layers": "hosts,endpoints",
+    "carryover_layers": "hosts,endpoints,ips,services",
     "ptr_axfr_zone": "",
     "ptr_axfr_step_timeout_s": 600,
     "nmap_sweep_enabled": True,

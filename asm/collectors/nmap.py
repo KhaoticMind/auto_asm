@@ -41,7 +41,34 @@ class NmapCollector(Collector):
         # da etapa estourava `AttributeError` justamente quando NÃO havia nenhum — ou seja,
         # no caso comum. O dado já tinha sido gravado; a etapa é que se reportava falha.
         self._pendentes = 0
+        self._carryover = 0
         services = ctx.store.services_for_run(ctx.run_id)
+        # carry-over (D88, Entrega 2): `(ip, porta)` abertos em rodadas anteriores
+        # voltam para a fila de identificação mesmo com o bloco na janela de reuso
+        # do sweep — a marca `source=carryover:run-N` é escrita por `seed_services`
+        # antes deste passo. Só CIDR explícito; o gate de TCP já foi avaliado pelo
+        # `nmap_sweep` (dependência deste coletor).
+        try:
+            linhas = list(ctx.store.conn.execute(
+                "SELECT DISTINCT entity_key FROM run_observations "
+                "WHERE run_id = ? AND attribute = 'source' AND value LIKE 'carryover:%' "
+                "AND entity_key LIKE 'service:%'", (ctx.run_id,),
+            ))
+        except Exception:  # store de teste sem conexão real: sem carry-over, sem ruído
+            linhas = []
+        extras: list[tuple[str, int]] = []
+        for (key,) in linhas:
+            _tipo, label = key.split(":", 1) if ":" in key else ("", "")
+            ip, sep, resto = label.partition(":")
+            if not sep or not ctx.scope.ip_in_scope(ip):
+                continue
+            try:
+                extras.append((canon_ip(ip), int(resto.split("/")[0])))
+            except ValueError:
+                continue
+        if extras:
+            self._carryover = len({s for s in extras if s not in set(services)})
+            services = sorted(set(services) | set(extras))
         # fila de identificação pendente: serviço que apareceu em rodada recente e ficou SEM
         # `product`/`version` (o caso do 445 de `203.0.113.166`, que respondeu uma vez e não
         # voltou). Sem isto, a janela de reuso do bloco deixaria ele uma semana sem tentativa.
@@ -158,6 +185,11 @@ class NmapCollector(Collector):
             stats.note(
                 f"{self._pendentes} serviço(s) de rodadas recentes sem identificação entraram "
                 "na fila (a varredura por bloco não re-sonda o bloco dentro da janela de reuso)"
+            )
+        if getattr(self, "_carryover", 0):
+            stats.note(
+                f"{self._carryover} serviço(s) de carry-over re-sondado(s) da memória "
+                "(abertos em rodadas anteriores, bloco na janela de reuso)"
             )
         stats.duration_ms = 0
         ctx.logger.info(

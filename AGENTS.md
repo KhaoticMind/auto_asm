@@ -23,7 +23,7 @@ Tiers 0–2 implementados e validados em rodadas reais: descoberta passiva
 motores, crawl com **fila justa por aplicação**, caminhos conhecidos verificados
 por assinatura de conteúdo, varredura de portas por blocos com gate de TCP,
 PTR/DNSSEC, nuclei dirigido por workflow e relatório + diff auditáveis.
-Suíte offline: **393 testes** verdes (a API do app web roda no venv; no python do
+Suíte offline: **401 testes** verdes (a API do app web roda no venv; no python do
 sistema, 6 pulam com aviso). Estado detalhado, números do banco e
 pendências: `DEVLOG.md` (§0-bis, §2, §10).
 
@@ -102,15 +102,17 @@ promoção de PTR, host alcançado pelo crawl) e `httpx_close`/`tlsx_close` os
 caracterizam, em laço limitado (`discovery_close_rounds`, default 2). O excedente é
 contado (`discovery_close_pendentes`), nunca sumido.
 
-No meio da fila, dois hooks de **carry-over** (`asm/carryover.py`): antes do
-`dnsx`, semeia hosts já resolvidos em rodadas medidas anteriores que a fonte
-passiva não trouxe nesta rodada; antes do `endpoint_http`, semeia caminhos vivos
-(`aplicacao`/`api`/`metadado`/`bloqueio`, sem `historico=sim`/catch_all/chunk) dos
-hosts vivos da rodada. Tudo é **re-medido** com procedência `source=carryover:run-N`
-(a memória nunca copia fato vivo); aposentadoria em dias
-(`carryover_max_dead_days`, default 30) exige medição negativa posterior — contadores
-`carryover_*` no relatório. Camadas `ips`/`services` chegam na Entrega 2 (guardrails
-de tier 2).
+No meio da fila, hooks de **carry-over** (`asm/carryover.py`): antes do `dnsx`,
+semeia hosts já resolvidos em rodadas medidas anteriores que a fonte passiva
+não trouxe nesta rodada; antes do `endpoint_http`, semeia caminhos vivos
+(`aplicacao`/`api`/`metadado`/`bloqueio`, sem `historico=sim`/catch_all/chunk)
+dos hosts vivos da rodada; antes do `ptr_lookup`, re-consulta IPs que já
+tiveram reverso (só em modo `observed`, CIDR explícito); antes do `nmap`,
+re-sonda `(ip, porta)` abertos em rodadas anteriores (só com gate de TCP
+aprovado). Tudo é **re-medido** com procedência `source=carryover:run-N` (a
+memória nunca copia fato vivo); aposentadoria em dias
+(`carryover_max_dead_days`, default 30) exige medição negativa posterior —
+contadores `carryover_*` no relatório.
 
 ### 2.2 Mapa de módulos (~5.500 linhas, `asm/` + `tests/`)
 | Arquivo | Papel | Observação para quem for mexer |
@@ -141,7 +143,7 @@ de tier 2).
 | `asm/collectors/` | coletores declarativos | `base.py` tem o template method |
 | `asm/webapp/` | app web do analista (API JSON + UI estática — telas: visão geral, ativos, IPs, achados, mudanças) | **camada opcional (D87)**: Flask num venv local (`.venv` + `requirements-serve.txt`); conexão `mode=ro`; MESMAS queries do relatório; `asm serve` re-executa no venv |
 | `asm/pipeline.py` | orquestra a rodada | semente do escopo, gate, passos, `close_absent`; hooks de carry-over antes de `dnsx`/`endpoint_http` |
-| `asm/carryover.py` | memória de candidatos entre rodadas | view pura: semeia hosts/caminhos de rodadas anteriores para **re-medição** (`source=carryover:run-N`); aposentadoria em dias + medição negativa; nunca copia fato vivo |
+| `asm/carryover.py` | memória de candidatos entre rodadas | view pura: semeia hosts/caminhos/IPs com reverso e serviços abertos de rodadas anteriores para **re-medição** (`source=carryover:run-N`); aposentadoria em dias + medição negativa; nunca copia fato vivo |
 | `asm/diff.py` | diff entre rodadas | por **conjunto**, não valor-a-valor |
 | `asm/digest.py` | digest prático do par de rodadas | view pura: classifica o diff em classes acionáveis (superfície nova/perdida, rotação, postura, TLS, stack, superfície medida); classe exige **medição nos dois lados**; ruído contado à parte, nunca escondido |
 | `asm/report.py` | relatório Markdown | **view pura do banco** (§6.6) |
@@ -233,7 +235,7 @@ A UI é view **somente-leitura** (`mode=ro`) do banco, bind `127.0.0.1` por defa
   `published_max_bytes` (0 = sem teto), `published_fetch_sitemaps` (busca gzip/índice;
   `published_max_sitemap_fetches`=0 significa sem teto).
 - **Nenhum teto é default (D49)**: `endpoint_max_hosts`, `endpoint_http_max`, `nuclei_max_targets`, `published_max_sitemap_fetches`, `dns_verify_max`, `nmap_sweep_max_blocks`/`nmap_sweep_max_addresses` e `ptr_lookup_max_blocks`/`ptr_lookup_max_addresses` = **0 = sem teto**. O excedente é sempre **contado** (`*_truncated`), nunca sumido.
-- **Carry-over entre rodadas** (Entrega 1): `carryover_enabled` (True), `carryover_max_dead_days` (30 — janela em **dias**, não rodadas), `carryover_layers` (`hosts,endpoints`; `ips`/`services` na Entrega 2). Semeia candidatos de rodadas medidas anteriores para **re-medição** (`source=carryover:run-N`); aposentadoria exige vida além da janela + medição negativa posterior; contadores `carryover_hosts_seeded`/`carryover_hosts_retired`/`carryover_endpoints_*` no relatório.
+- **Carry-over entre rodadas** (D88, Entregas 1+2): `carryover_enabled` (True), `carryover_max_dead_days` (30 — janela em **dias**, não rodadas), `carryover_layers` (`hosts,endpoints,ips,services`). Semeia candidatos de rodadas medidas anteriores para **re-medição** (`source=carryover:run-N`); aposentadoria exige vida além da janela + medição negativa posterior; contadores `carryover_*` no relatório. `ips` só em `ptr_lookup_mode=observed` (CIDR explícito); `services` re-sonda `(ip, porta)` abertos antes no `nmap`, só com gate de TCP aprovado.
 - `subfinder_all` (True), `subfinder_sources`/`subfinder_exclude_sources` (vazios), `subfinder_provider_config` (vazio = default do subfinder).
 - `whatweb_enabled` (True), `whatweb_aggression` (1 = 1 requisição/alvo), `whatweb_max` (0 = sem teto), `whatweb_threads` (10).
 - `nuclei_mode` (`product` | `findings` | `off`), `nuclei_templates_dir` (vazio = `~/nuclei-templates`).

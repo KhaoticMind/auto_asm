@@ -18,8 +18,14 @@ vivo E existe medição negativa posterior. Sem apagar nada do banco (histórico
 preservado — inv. 4). Se o ASM ficar parado além da janela, nada aposenta no
 escuro: sem medição negativa não há aposentadoria, e a próxima rodada re-mede.
 
-Camadas (Entrega 1: `hosts` e `endpoints`; `ips`/`services` chegam na Entrega
-2, com os guardrails de tier 2): `carryover_layers` em config.
+Camadas (`carryover_layers` em config):
+- `hosts`/`endpoints` (Entrega 1, tier 1);
+- `ips` (Entrega 2): IPs que já tiveram reverso (`ptr`) em rodada medida anterior,
+  re-consultados no `ptr_lookup` em modo `observed` — só CIDR explícito
+  (`ip_in_scope`, que já aplica `exclude_cidrs`);
+- `services` (Entrega 2): `(ip, porta)` abertos em rodada medida anterior,
+  re-sondados pelo `nmap -sV` mesmo quando o bloco está na janela de reuso do
+  sweep. Tier 2: só com o gate de TCP aprovado e IP em CIDR autorizado.
 """
 from __future__ import annotations
 
@@ -81,6 +87,10 @@ def _record_stats(store, run_id: int, scope, nome: str, valor: int) -> None:
     anchor_key, anchor_type, anchor_label = scope.measurement_anchor()
     store.observe(run_id, anchor_key, anchor_type, f"carryover_{nome}", str(valor),
                   label=anchor_label)
+
+
+def _layers(cfg) -> set[str]:
+    return {t.strip() for t in str(cfg.carryover_layers).split(",") if t.strip()}
 
 
 def seed_hosts(store, run_id: int, scope, cfg, log: logging.Logger,
@@ -234,5 +244,145 @@ def seed_endpoints(store, run_id: int, scope, cfg, log: logging.Logger,
     log.info(
         "carry-over endpoints: %d re-medido(s) da memória%s, %d aposentado(s)",
         saida["seeded"], " [simulação]" if dry_run else "", saida["retired"],
+    )
+    return saida
+
+
+def seed_ips(store, run_id: int, scope, cfg, log: logging.Logger,
+             dry_run: bool = False) -> dict:
+    """Semeia IPs já consultados no reverso para re-consulta no `ptr_lookup`.
+
+    Só vale em modo `observed` (em `declared` o espaço inteiro já é varrido por
+    bloco, e em `off` o passo não roda). Critério de entrada: teve `ptr` em
+    alguma rodada medida anterior e continua em CIDR explícito
+    (`ip_in_scope` — aplica `exclude_cidrs`). Aposentadoria: mais de
+    `carryover_max_dead_days` desde o último reverso positivo E uma rodada
+    posterior em que o `ptr_lookup` foi exercido (houve `ptr` de algum IP) sem
+    reverso deste IP. A marca `source=carryover:run-N` é consumida por
+    `PtrLookupCollector._alvos_observados` (união com os IPs conhecidos).
+    """
+    saida = {"seeded": 0, "retired": 0}
+    if not cfg.carryover_enabled or "ips" not in _layers(cfg):
+        return saida
+    if not getattr(cfg, "ptr_lookup_enabled", True) \
+            or str(getattr(cfg, "ptr_lookup_mode", "") or "").strip().lower() != "observed":
+        return saida
+    conn = store.conn
+    rounds = _rodadas(conn, run_id)
+    if not rounds:
+        return saida
+
+    # IPs já conhecidos nesta rodada (A/AAAA medidos) entram pela janela normal
+    conhecidos_agora = {
+        str(r[0]) for r in conn.execute(
+            "SELECT DISTINCT value FROM run_observations "
+            "WHERE run_id = ? AND attribute IN ('a', 'aaaa', 'ip')", (run_id,))}
+
+    ultimo_positivo: dict[str, tuple[int, datetime]] = {}
+    for rid, ts in rounds:
+        for (key,) in conn.execute(
+            "SELECT DISTINCT entity_key FROM run_observations "
+            "WHERE run_id = ? AND entity_key LIKE 'ip:%' AND attribute = 'ptr'", (rid,)):
+            ultimo_positivo[key.split(":", 1)[1]] = (rid, ts)
+
+    agora = datetime.now(timezone.utc)
+    teto = int(cfg.carryover_max_dead_days)
+    for ip in sorted(ultimo_positivo):
+        if ip in conhecidos_agora or not scope.ip_in_scope(ip):
+            continue
+        origem, ts_vivo = ultimo_positivo[ip]
+        negativo_depois = conn.execute(
+            "SELECT 1 FROM runs r WHERE r.id > ? AND r.status IN (?, ?) "
+            "AND EXISTS (SELECT 1 FROM run_observations x WHERE x.run_id = r.id "
+            "            AND x.attribute = 'ptr') "
+            "AND NOT EXISTS (SELECT 1 FROM run_observations y WHERE y.run_id = r.id "
+            "            AND y.entity_key = ? AND y.attribute = 'ptr') LIMIT 1",
+            (origem, *_STATUS_MEDIDO, f"ip:{ip}"),
+        ).fetchone() is not None
+        if negativo_depois and (agora - ts_vivo).days > teto:
+            saida["retired"] += 1
+            continue
+        saida["seeded"] += 1
+        if not dry_run:
+            _seed_record(store, run_id, scope, f"ip:{ip}", "ip", origem, ip)
+    if not dry_run:
+        _record_stats(store, run_id, scope, "ips_seeded", saida["seeded"])
+        _record_stats(store, run_id, scope, "ips_retired", saida["retired"])
+        store.conn.commit()
+    log.info(
+        "carry-over ips: %d re-medido(s) da memória%s, %d aposentado(s) (janela %d dias)",
+        saida["seeded"], " [simulação]" if dry_run else "", saida["retired"], teto,
+    )
+    return saida
+
+
+def seed_services(store, run_id: int, scope, cfg, log: logging.Logger,
+                  dry_run: bool = False) -> dict:
+    """Semeia `(ip, porta)` abertos em rodadas anteriores para o `nmap -sV`.
+
+    O sweep por bloco não re-sonda o bloco dentro da janela de reuso, então um
+    serviço achado há dias ficaria sem identificação fresca. Aqui ele volta
+    para a fila do `nmap` (que só olha porta comprovadamente aberta) — com os
+    guardrails de tier 2: IP em CIDR explícito (`ip_in_scope`), e o chamador
+    (pipeline) só invoca isto quando o gate de TCP não reprou. A marca
+    `source=carryover:run-N` é consumida por `NmapCollector.services()`.
+    Aposentadoria: mais de `carryover_max_dead_days` desde a última abertura
+    E uma re-sonda posterior (`nmap_identify_attempt`) sem `state=open`.
+    """
+    saida = {"seeded": 0, "retired": 0}
+    if not cfg.carryover_enabled or "services" not in _layers(cfg):
+        return saida
+    conn = store.conn
+    rounds = _rodadas(conn, run_id)
+    if not rounds:
+        return saida
+
+    abertos_agora = {
+        r[0] for r in conn.execute(
+            "SELECT DISTINCT entity_key FROM run_observations "
+            "WHERE run_id = ? AND entity_key LIKE 'service:%' "
+            "AND attribute = 'state' AND value = 'open'", (run_id,))}
+
+    ultimo_aberto: dict[str, tuple[int, datetime]] = {}
+    for rid, ts in rounds:
+        for (key,) in conn.execute(
+            "SELECT DISTINCT entity_key FROM run_observations "
+            "WHERE run_id = ? AND entity_key LIKE 'service:%' "
+            "AND attribute = 'state' AND value = 'open'", (rid,)):
+            ultimo_aberto[key] = (rid, ts)
+
+    agora = datetime.now(timezone.utc)
+    teto = int(cfg.carryover_max_dead_days)
+    for key in sorted(ultimo_aberto):
+        if key in abertos_agora:
+            continue
+        _tipo, label = key.split(":", 1)
+        ip, _sep, resto = label.partition(":")
+        if not _sep or not scope.ip_in_scope(ip):
+            continue
+        origem, ts_vivo = ultimo_aberto[key]
+        negativo_depois = conn.execute(
+            "SELECT 1 FROM runs r WHERE r.id > ? AND r.status IN (?, ?) "
+            "AND EXISTS (SELECT 1 FROM run_observations x WHERE x.run_id = r.id "
+            "            AND x.entity_key = ? AND x.attribute = 'nmap_identify_attempt') "
+            "AND NOT EXISTS (SELECT 1 FROM run_observations y WHERE y.run_id = r.id "
+            "            AND y.entity_key = ? AND y.attribute = 'state' AND y.value = 'open') "
+            "LIMIT 1",
+            (origem, *_STATUS_MEDIDO, key, key),
+        ).fetchone() is not None
+        if negativo_depois and (agora - ts_vivo).days > teto:
+            saida["retired"] += 1
+            continue
+        saida["seeded"] += 1
+        if not dry_run:
+            _seed_record(store, run_id, scope, key, "service", origem, label)
+    if not dry_run:
+        _record_stats(store, run_id, scope, "services_seeded", saida["seeded"])
+        _record_stats(store, run_id, scope, "services_retired", saida["retired"])
+        store.conn.commit()
+    log.info(
+        "carry-over services: %d re-sondado(s) da memória%s, %d aposentado(s) "
+        "(janela %d dias)", saida["seeded"], " [simulação]" if dry_run else "",
+        saida["retired"], teto,
     )
     return saida
