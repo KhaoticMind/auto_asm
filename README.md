@@ -212,6 +212,17 @@ ambiente isolado.
 `data/runs/run-NNNN/` guarda, para auditoria: a lista de alvos de cada passo
 (`NN-step.in`), o stdout bruto (`NN-step-tool.jsonl`) e o stderr.
 
+**Carry-over entre rodadas**: a fonte passiva pisca entre rodadas, e uma rodada
+que depende só do que ela trouxe hoje transforma esse piscar em "desaparecido"
+falso. Antes do `dnsx` e do `endpoint_http`, o pipeline semeia candidatos da
+memória (`asm/carryover.py`): hosts já resolvidos em rodadas medidas anteriores
+que a fonte passiva não trouxe, e caminhos vivos de hosts vivos da rodada —
+**re-medidos** com procedência explícita (`source=carryover:run-N`); a memória
+nunca copia fato vivo. Aposentadoria em **dias** (`carryover_max_dead_days`,
+default 30): vida além da janela + medição negativa posterior tira o host da
+semente — nada é apagado, e se o ASM ficar parado além da janela nada aposenta
+no escuro (a próxima rodada re-mede).
+
 ## Modelo de dados
 
 Três afirmações centrais:

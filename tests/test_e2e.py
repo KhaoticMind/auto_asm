@@ -248,7 +248,20 @@ class EndToEndTest(unittest.TestCase):
         added = {d.label for d in diff.added_entities}
         removed = {d.label for d in diff.removed_entities}
         self.assertIn("novo.example.com", added)
-        self.assertIn("www.example.com", removed)
+        # carry-over (padrão): www.example.com foi SEMEADO e re-medido na rodada 2 —
+        # a fonte passiva esqueceu o nome, mas a memória o re-mede (`dnsx` mede de
+        # novo): não é "desaparecido", é medição da rodada com procedência
+        # explícita. Aposentadoria só com morte medida + janela em dias.
+        self.assertNotIn("www.example.com", removed)
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT value FROM run_observations WHERE run_id = 2 "
+                "AND entity_key = 'host:www.example.com' AND attribute = 'source'"
+            ).fetchone()[0],
+            "carryover:run-1",
+        )
+        self.assertGreaterEqual(
+            int(summary2.stats["carryover"].get("hosts_seeded", 0)), 1)
         changed = {(c.label, c.attribute): (c.old, c.new) for c in diff.changed if c.single_swap}
         self.assertEqual(changed[("api.example.com", "a")], ("52.10.20.32", "52.10.20.99"))
         self.assertEqual(diff.counts["entidades_novas"], len(diff.added_entities))
@@ -291,10 +304,11 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual((spans[0]["value"], spans[0]["valid_to_run"], spans[0]["is_current"]), ("52.10.20.32", 2, 0))
         self.assertEqual((spans[1]["value"], spans[1]["valid_from_run"], spans[1]["is_current"]), ("52.10.20.99", 2, 1))
 
-        # o host removido continua auditável, mas não está mais presente
-        self.assertEqual(self.store.get_entity("host:www.example.com")["last_seen_run"], 1)
+        # carry-over: www.example.com foi re-medido na rodada 2 (a memória o
+        # semeou quando a fonte passiva esqueceu) — segue no inventário ativo
+        self.assertEqual(self.store.get_entity("host:www.example.com")["last_seen_run"], 2)
         present = {row["label"] for row in self.store.entities_for_run(2, types=["host"])}
-        self.assertNotIn("www.example.com", present)
+        self.assertIn("www.example.com", present)
         self.assertIn("novo.example.com", present)
 
     # ------------------------------------------------------------------ relatório/export
@@ -376,7 +390,9 @@ class EndToEndTest(unittest.TestCase):
         exported.row_factory = sqlite3.Row
         labels = {r["label"] for r in exported.execute("SELECT label FROM entities")}
         self.assertIn("novo.example.com", labels)
-        self.assertNotIn("www.example.com", labels)  # não estava mais presente na rodada 2
+        # carry-over: www.example.com foi re-medido na rodada 2 (a memória o
+        # semeou quando a fonte passiva esqueceu) — ele ESTÁ no inventário
+        self.assertIn("www.example.com", labels)
         meta = dict(exported.execute("SELECT chave, valor FROM meta"))
         self.assertEqual(meta["run_id"], "2")
         self.assertEqual(meta["authorization_ref"], "ROE-TESTE-001")

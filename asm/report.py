@@ -1092,6 +1092,7 @@ def build_report(
                 ("zonas sondadas p/ wildcard", len(zones)),
                 ("zonas COM wildcard DNS", len(wildcard_detected)),
                 ("exclusões", ", ".join(f"{k}={v}" for k, v in stats["excluded"].items()) or "nenhuma"),
+                ("carry-over (memória)", ", ".join(f"{k}={v}" for k, v in stats["carryover"].items()) or "nenhum"),
                 ("passos executados", ", ".join(f"{k}={v}" for k, v in stats["tool_runs"].items()) or "-"),
                 ("⚠ hosts com IP interno exposto", len(internal_ips)),
             ],

@@ -961,6 +961,14 @@ class Store:
                 (run_id,),
             )
         }
+        stats["carryover"] = {
+            row["attribute"].removeprefix("carryover_"): row["value"]
+            for row in self.conn.execute(
+                "SELECT attribute, value FROM run_observations "
+                "WHERE run_id = ? AND attribute LIKE 'carryover_%'",
+                (run_id,),
+            )
+        }
         stats["by_root_domain"] = {
             row["root_domain"]: row["c"]
             for row in self.conn.execute(

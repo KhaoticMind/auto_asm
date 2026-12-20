@@ -17,6 +17,7 @@ from typing import Any, Sequence
 
 from .annotate import annotate_run
 from .audit import AuditReport, audit_run
+from .carryover import seed_endpoints, seed_hosts
 from .collectors import CollectorContext, all_collectors
 from .collectors.base import StepStats
 from .collectors.dnsx import DnsxCollector
@@ -248,6 +249,13 @@ def run_scan(
     had_errors = False
     tier2_verdict: bool | None = None  # gate de TCP, avaliado uma vez, preguiçosamente
     for collector in collectors:
+        # carry-over (memória de candidatos): semeia ANTES do passo que mede —
+        # o dnsx re-mede os hosts que a fonte passiva não trouxe; o
+        # endpoint_http re-mede os caminhos vivos dos hosts vivos da rodada
+        if collector.name == "dnsx":
+            seed_hosts(store, run_id, scope, cfg, log, dry_run=dry_run)
+        elif collector.name == "endpoint_http":
+            seed_endpoints(store, run_id, scope, cfg, log, dry_run=dry_run)
         # antes do primeiro passo que VARRE PORTA, provar que o caminho de TCP responde
         if getattr(collector, "needs_tcp_gate", False):
             if tier2_verdict is None:

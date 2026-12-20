@@ -424,6 +424,10 @@ class Config:
     wayback_threads: int = 2
     wayback_timeout_s: int = 45          # por requisição ao arquivo de terceiro
     wayback_step_timeout_s: int = 3600
+    # carry-over entre rodadas (memória de candidatos; medição sempre fresca)
+    carryover_enabled: bool = True
+    carryover_max_dead_days: int = 30    # janela em DIAS (não em rodadas)
+    carryover_layers: str = "hosts,endpoints"  # +ips,services na Entrega 2
     nmap_sweep_enabled: bool = True
     nmap_sweep_block_prefix: int = 27        # 32 IPs por bloco (unidade de retomada)
     nmap_sweep_ports: str = "full"           # todas as portas TCP
@@ -559,6 +563,17 @@ class Config:
             raise ConfigError("nmap_sweep_block_reuse_days deve ser >= 0")
         if int(self.tcp_gate_timeout_s) < 1:
             raise ConfigError("tcp_gate_timeout_s deve ser >= 1")
+        if int(self.carryover_max_dead_days) < 0:
+            raise ConfigError("carryover_max_dead_days não aceita negativo")
+        _layers = {t.strip() for t in str(self.carryover_layers).split(",") if t.strip()}
+        _desconhecidas = _layers - {"hosts", "endpoints", "ips", "services"}
+        if _desconhecidas:
+            raise ConfigError(
+                f"carryover_layers desconhecidos: {sorted(_desconhecidas)} "
+                "(camadas: hosts, endpoints, ips, services)"
+            )
+        if not _layers:
+            raise ConfigError("carryover_layers vazio (ex.: 'hosts,endpoints')")
         if int(self.dnssec_walk_step_timeout_s) < 1:
             raise ConfigError("dnssec_walk_step_timeout_s deve ser >= 1")
         if not 1 <= int(self.whatweb_aggression) <= 4:
@@ -849,6 +864,9 @@ EXAMPLE_CONFIG: dict = {
     "wayback_threads": 2,
     "wayback_timeout_s": 45,
     "wayback_step_timeout_s": 3600,
+    "carryover_enabled": True,
+    "carryover_max_dead_days": 30,
+    "carryover_layers": "hosts,endpoints",
     "ptr_axfr_zone": "",
     "ptr_axfr_step_timeout_s": 600,
     "nmap_sweep_enabled": True,
