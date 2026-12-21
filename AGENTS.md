@@ -23,7 +23,7 @@ Tiers 0–2 implementados e validados em rodadas reais: descoberta passiva
 motores, crawl com **fila justa por aplicação**, caminhos conhecidos verificados
 por assinatura de conteúdo, varredura de portas por blocos com gate de TCP,
 PTR/DNSSEC, nuclei dirigido por workflow e relatório + diff auditáveis.
-Suíte offline: **401 testes** verdes (a API do app web roda no venv; no python do
+Suíte offline: **405 testes** verdes (a API do app web roda no venv; no python do
 sistema, 6 pulam com aviso). Estado detalhado, números do banco e
 pendências: `DEVLOG.md` (§0-bis, §2, §10).
 
@@ -141,7 +141,7 @@ contadores `carryover_*` no relatório.
 | `asm/collectors/tlsx.py` | fatos de TLS/certificado + descoberta por SAN | cuidado: `tlsx` não aceita `-san` junto de outros probes |
 | `asm/health.py` | gate de saúde de DNS | aborta a rodada se o caminho estiver quebrado |
 | `asm/collectors/` | coletores declarativos | `base.py` tem o template method |
-| `asm/webapp/` | app web do analista (API JSON + UI estática — telas: visão geral, ativos, IPs, achados, mudanças) | **camada opcional (D87)**: Flask num venv local (`.venv` + `requirements-serve.txt`); conexão `mode=ro`; MESMAS queries do relatório; `asm serve` re-executa no venv |
+| `asm/webapp/` | app web do analista (API JSON + UI estática — telas: visão geral, ativos, IPs, achados, mudanças, histórico global) | **camada opcional (D87)**: Flask num venv local (`.venv` + `requirements-serve.txt`); conexão `mode=ro`; MESMAS queries do relatório; `asm serve` re-executa no venv. `/api/historico` (D88 Entrega 3) consolida TODAS as rodadas medidas por tipo/estado da última medição |
 | `asm/pipeline.py` | orquestra a rodada | semente do escopo, gate, passos, `close_absent`; hooks de carry-over antes de `dnsx`/`endpoint_http` |
 | `asm/carryover.py` | memória de candidatos entre rodadas | view pura: semeia hosts/caminhos/IPs com reverso e serviços abertos de rodadas anteriores para **re-medição** (`source=carryover:run-N`); aposentadoria em dias + medição negativa; nunca copia fato vivo |
 | `asm/diff.py` | diff entre rodadas | por **conjunto**, não valor-a-valor |

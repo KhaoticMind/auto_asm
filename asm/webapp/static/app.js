@@ -19,6 +19,7 @@ const estado = {
   ips: { q: "", nome: "", porta: "", interno: "", medido: "", sort: "ip", dir: "asc",
          page: 1, size: 50, total: 0, pages: 1, carregado: false },
   mud: { de: null, para: null, dados: null, carregado: false },
+  historico: { q: "", tipo: "", estado: "", sort: "label", dir: "asc", page: 1, size: 50, total: 0, pages: 1, carregado: false },
   host: "",          // deep link do dossiê aberto (#/…?host=…)
   ip: "",            // deep link do dossiê de IP (#/…?ip=…)
   chartProv: null,
@@ -32,7 +33,7 @@ const estado = {
    &page&sev&host`. Trocar de filtro/aba/dossiê reescreve a URL (replaceState —
    sem poluir histórico); colar um link restaura tudo (hashchange). */
 
-const ROTAS = ["overview", "hosts", "ips", "achados", "mudancas"];
+const ROTAS = ["overview", "hosts", "ips", "achados", "mudancas", "historico"];
 
 function lerHash() {
   const bruto = location.hash.replace(/^#\/?/, "");
@@ -62,6 +63,13 @@ function lerHash() {
   if (de) estado.mud.de = de;
   const para = parseInt(p.get("para") || "", 10);
   if (para) estado.mud.para = para;
+  const hist = estado.historico;
+  hist.q = p.get("hq") || "";
+  hist.tipo = p.get("htipo") || "";
+  hist.estado = p.get("hestado") || "";
+  hist.sort = p.get("hsort") || "label";
+  hist.dir = p.get("hsdir") === "desc" ? "desc" : "asc";
+  hist.page = Math.max(1, parseInt(p.get("hpage") || "1", 10) || 1);
   estado.sev = p.get("sev") || "";
   estado.host = p.get("host") || "";
   estado.ip = p.get("ip") || "";
@@ -96,6 +104,15 @@ function paramsDaRota() {
     if (estado.mud.de) p.set("de", estado.mud.de);
     if (estado.mud.para) p.set("para", estado.mud.para);
   }
+  if (estado.tab === "historico") {
+    const hist = estado.historico;
+    if (hist.q) p.set("hq", hist.q);
+    if (hist.tipo) p.set("htipo", hist.tipo);
+    if (hist.estado) p.set("hestado", hist.estado);
+    if (hist.sort !== "label") p.set("hsort", hist.sort);
+    if (hist.dir !== "asc") p.set("hsdir", hist.dir);
+    if (hist.page > 1) p.set("hpage", hist.page);
+  }
   if (estado.host) p.set("host", estado.host);
   if (estado.ip) p.set("ip", estado.ip);
   return p;
@@ -119,6 +136,10 @@ function aplicarRotaUI() {
   $("#tab-ips").hidden = estado.tab !== "ips";
   $("#tab-achados").hidden = estado.tab !== "achados";
   $("#tab-mudancas").hidden = estado.tab !== "mudancas";
+  $("#tab-historico").hidden = estado.tab !== "historico";
+  $("#hist-q").value = estado.historico.q;
+  $("#hist-tipo").value = estado.historico.tipo;
+  $("#hist-estado").value = estado.historico.estado;
   $("#q").value = estado.hosts.q;
   $("#f-status").value = estado.hosts.status;
   $("#f-provider").value = estado.hosts.provider;
@@ -1267,6 +1288,65 @@ function renderMudancas() {
   if (pratica.veredito) loadDigestClasse(estado.mud.classe, estado.mud.pagina || 1);
 }
 
+/* ---------------------------------------------------------------- histórico global */
+
+const HIST_ESTADO_CLS = {
+  resolvendo: "b-ok", com_reverso: "b-ok", aberta: "b-ok", respondendo: "b-ok",
+  nao_resolvendo: "b-danger", morta: "b-danger", fechada: "b-warn",
+  sem_reverso: "b-muted", sem_medicao: "b-muted", nunca_medido: "b-muted",
+  tentada_sem_abertura: "b-warn", outro_status: "b-muted",
+};
+
+function renderHistorico(data) {
+  const hist = estado.historico;
+  hist.total = data.total;
+  hist.pages = data.pages;
+  hist.page = data.page;
+  const tb = $("#tabela-historico tbody");
+  if (!data.itens.length) {
+    tb.innerHTML = `<tr><td colspan="7" class="vazio">nenhuma entidade com esses filtros</td></tr>`;
+  } else {
+    tb.innerHTML = data.itens.map((i) => `
+      <tr>
+        <td><span class="host">${esc(i.label)}</span></td>
+        <td>${esc(i.tipo)}</td>
+        <td>${badge(HIST_ESTADO_CLS[i.estado] || "b-muted", i.estado)}</td>
+        <td class="dim">${i.ultima_medicao_rodada ? `#${i.ultima_medicao_rodada}${i.ultima_medicao_em ? " · " + esc(fmtData(i.ultima_medicao_em)) : ""}` : "nunca"}</td>
+        <td class="dim">#${i.primeira_rodada} → #${i.ultima_rodada}</td>
+        <td>${i.na_ultima_rodada ? "sim" : "não"}</td>
+        <td>${i.carryover ? "sim" : "—"}</td>
+      </tr>`).join("");
+  }
+  const resumo = data.resumo || {};
+  const porTipo = Object.entries(resumo.por_tipo || {})
+    .map(([t, n]) => `${t}: ${fmtNum(n)}`).join(" · ");
+  $("#hist-resumo").textContent = data.ultima_rodada
+    ? `todas as rodadas medidas (última: #${data.ultima_rodada}) — ${porTipo}`
+    : "nenhuma rodada medida ainda";
+  $("#hist-count").textContent = `${fmtNum(data.total)} entidade(s)`;
+  $("#hist-page-info").textContent = `página ${data.page} de ${data.pages}`;
+  $("#hist-page-prev").disabled = data.page <= 1;
+  $("#hist-page-next").disabled = data.page >= data.pages;
+  // facetas de estado vindas do resumo (sem segunda fonte de verdade)
+  const sel = $("#hist-estado");
+  const atual = sel.value;
+  sel.innerHTML = `<option value="">estado: todos</option>` +
+    Object.entries(resumo.por_estado || {})
+      .map(([e, n]) => `<option value="${esc(e)}">${esc(e)} (${fmtNum(n)})</option>`).join("");
+  sel.value = hist.estado;
+  void atual;
+}
+
+async function loadHistorico() {
+  const hist = estado.historico;
+  const params = new URLSearchParams({
+    q: hist.q, tipo: hist.tipo, estado: hist.estado,
+    sort: hist.sort, dir: hist.dir, page: hist.page, size: hist.size,
+  });
+  const data = await apiGet(`/historico?${params}`);
+  renderHistorico(data);
+}
+
 /* ---------------------------------------------------------------- navegação */
 
 function trocarTab(nome) {
@@ -1293,6 +1373,10 @@ function trocarTab(nome) {
     } else {
       renderMudancas();
     }
+  }
+  if (nome === "historico" && !estado.historico.carregado) {
+    estado.historico.carregado = true;
+    loadHistorico().catch((e) => banner(`falha ao carregar histórico: ${e.message}`));
   }
 }
 
@@ -1465,6 +1549,38 @@ function bindEvents() {
     });
   }
 
+  // ---- tela de histórico global (independe da rodada selecionada)
+  $("#hist-q").addEventListener("input", (ev) => {
+    clearTimeout(estado.debounce);
+    estado.debounce = setTimeout(() => {
+      estado.historico.q = ev.target.value.trim();
+      estado.historico.page = 1;
+      escreverHash();
+      loadHistorico().catch((e) => banner(`falha: ${e.message}`));
+    }, 250);
+  });
+  for (const [sel, chave] of [["#hist-tipo", "tipo"], ["#hist-estado", "estado"]]) {
+    $(sel).addEventListener("change", (ev) => {
+      estado.historico[chave] = ev.target.value;
+      estado.historico.page = 1;
+      escreverHash();
+      loadHistorico().catch((e) => banner(`falha: ${e.message}`));
+    });
+  }
+  $$("#tabela-historico th.sortable").forEach((th) => th.addEventListener("click", () => {
+    const s = th.dataset.sort;
+    if (estado.historico.sort === s) estado.historico.dir = estado.historico.dir === "asc" ? "desc" : "asc";
+    else { estado.historico.sort = s; estado.historico.dir = "asc"; }
+    escreverHash();
+    loadHistorico().catch((e) => banner(`falha: ${e.message}`));
+  }));
+  $("#hist-page-prev").addEventListener("click", () => {
+    if (estado.historico.page > 1) { estado.historico.page--; escreverHash(); loadHistorico().catch((e) => banner(`falha: ${e.message}`)); }
+  });
+  $("#hist-page-next").addEventListener("click", () => {
+    if (estado.historico.page < estado.historico.pages) { estado.historico.page++; escreverHash(); loadHistorico().catch((e) => banner(`falha: ${e.message}`)); }
+  });
+
   $("#drawer-close").addEventListener("click", () => closeDossier());
   $("#backdrop").addEventListener("click", () => closeDossier());
 
@@ -1510,6 +1626,10 @@ function bindEvents() {
     if (estado.tab === "mudancas") {
       if (!estado.mud.carregado) loadMudancas().catch((e) => banner(`falha: ${e.message}`));
       else renderMudancas();
+    }
+    if (estado.tab === "historico" && !estado.historico.carregado) {
+      estado.historico.carregado = true;
+      loadHistorico().catch((e) => banner(`falha: ${e.message}`));
     }
     const drawerAberto = !$("#drawer").hidden;
     if (estado.host && !drawerAberto) openDossier(estado.host, true);
@@ -1598,6 +1718,7 @@ async function init() {
     if (estado.tab === "ips") await loadIps();
     if (estado.tab === "achados") await loadAchados();
     if (estado.tab === "mudancas") await loadMudancas();
+    if (estado.tab === "historico") { estado.historico.carregado = true; await loadHistorico(); }
     if (estado.host) openDossier(estado.host, true);
     if (estado.ip) openIpDossier(estado.ip, true);
   } catch (e) {

@@ -423,6 +423,80 @@ class WebappApiTest(_Base):
             r.close()  # send_from_directory devolve arquivo aberto — fechar (sem ResourceWarning)
 
 
+@unittest.skipUnless(_TEM_FLASK, _MOTIVO)
+class HistoricoGlobalTest(unittest.TestCase):
+    """Entrega 3 (D88): consolidado global sobre TODAS as rodadas medidas."""
+
+    def setUp(self) -> None:
+        self.sb = Sandbox()
+        self.cfg = self.sb.write_config()
+        self.scope = self.sb.scope()
+        self.conn, self.store = self.sb.open_db()
+        self.client = create_app(self.cfg).test_client()
+        agora = datetime.now(timezone.utc)
+
+        def _rodada(dias: int) -> int:
+            rid = self.store.start_run(self.scope, 1, config_hash="t", status="done")
+            ts = _iso_z(agora - timedelta(days=dias))
+            self.conn.execute(
+                "UPDATE runs SET started_at = ?, finished_at = ? WHERE id = ?",
+                (ts, ts, rid))
+            self.conn.commit()
+            return rid
+
+        self.r1, self.r2 = _rodada(10), _rodada(0)
+        obs = self.store.observe
+        # r1: host vivo, IP com reverso, serviço aberto, endpoint respondendo
+        obs(self.r1, "host:vivo.exemplo.com", "host", "dns_status", "NOERROR", label="vivo.exemplo.com")
+        obs(self.r1, "ip:203.0.113.10", "ip", "ptr", "nome.exemplo.net")
+        obs(self.r1, "service:203.0.113.10:443/tcp", "service", "state", "open", label="203.0.113.10:443/tcp")
+        obs(self.r1, "endpoint:vivo.exemplo.com/admin", "endpoint", "http_status", "200", label="vivo.exemplo.com/admin")
+        # r2: host caiu (nao_resolvendo), serviço re-sondado sem abertura (fechada),
+        # host só visto em r1 continua no consolidado (na_ultima_rodada=False)
+        obs(self.r2, "host:vivo.exemplo.com", "host", "dns_status", "NXDOMAIN", label="vivo.exemplo.com")
+        obs(self.r2, "service:203.0.113.10:443/tcp", "service", "nmap_identify_attempt", "443", label="203.0.113.10:443/tcp")
+        obs(self.r2, "host:so-r1.exemplo.com", "host", "dns_status", "NOERROR", label="so-r1.exemplo.com")
+        # r2 marca carry-over de um host que a fonte passiva esqueceu
+        obs(self.r2, "host:so-r1.exemplo.com", "host", "source", "carryover:run-1", label="so-r1.exemplo.com")
+        # host nunca medido (só flag) e endpoint morto
+        obs(self.r2, "host:fantasma.exemplo.com", "host", "flag", "no_dns", label="fantasma.exemplo.com")
+        obs(self.r2, "endpoint:vivo.exemplo.com/velho", "endpoint", "http_status", "404", label="vivo.exemplo.com/velho")
+        self.conn.commit()
+
+    def tearDown(self) -> None:
+        self.sb.cleanup()
+
+    def test_consolidado_cruza_rodadas_e_estado_da_ultima_medicao(self) -> None:
+        d = self.client.get("/api/historico?size=200").get_json()
+        self.assertEqual(d["ultima_rodada"], self.r2)
+        por_chave = {i["key"]: i for i in d["itens"]}
+        self.assertEqual(por_chave["host:vivo.exemplo.com"]["estado"], "nao_resolvendo")
+        self.assertEqual(por_chave["host:vivo.exemplo.com"]["ultima_medicao_rodada"], self.r2)
+        self.assertEqual(por_chave["host:vivo.exemplo.com"]["primeira_rodada"], self.r1)
+        self.assertEqual(por_chave["ip:203.0.113.10"]["estado"], "com_reverso")
+        self.assertEqual(por_chave["service:203.0.113.10:443/tcp"]["estado"], "fechada")
+        self.assertEqual(por_chave["endpoint:vivo.exemplo.com/admin"]["estado"], "respondendo")
+        self.assertEqual(por_chave["endpoint:vivo.exemplo.com/velho"]["estado"], "morta")
+        self.assertEqual(por_chave["host:fantasma.exemplo.com"]["estado"], "nunca_medido")
+        # visto só em r1: presente no consolidado, fora da última rodada
+        self.assertTrue(por_chave["host:so-r1.exemplo.com"]["na_ultima_rodada"])
+        self.assertTrue(por_chave["host:so-r1.exemplo.com"]["carryover"])
+        self.assertEqual(d["resumo"]["por_tipo"]["host"], 3)
+
+    def test_filtros_tipo_estado_e_busca(self) -> None:
+        d = self.client.get("/api/historico?tipo=host&estado=nao_resolvendo").get_json()
+        self.assertEqual([i["key"] for i in d["itens"]], ["host:vivo.exemplo.com"])
+        d = self.client.get("/api/historico?q=velho").get_json()
+        self.assertEqual(d["total"], 1)
+
+    def test_sem_rodada_medida_responde_vazio(self) -> None:
+        self.conn.execute("UPDATE runs SET status = 'planned'")
+        self.conn.commit()
+        d = self.client.get("/api/historico").get_json()
+        self.assertIsNone(d["ultima_rodada"])
+        self.assertEqual(d["itens"], [])
+
+
 class WebappDegradacaoTest(_Base):
     """Roda SEM Flask também: a ausência da camada opcional é UX, não crash."""
 

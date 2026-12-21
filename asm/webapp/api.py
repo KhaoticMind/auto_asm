@@ -1278,6 +1278,164 @@ def diff_rodadas() -> Any:
     })
 
 
+# ---------------------------------------------------------------- histórico global (Entrega 3, D88)
+
+_HISTORICO_TIPOS = ("host", "ip", "service", "endpoint")
+# Mesmos conjuntos do carry-over: status HTTP que prova caminho vivo/morto.
+_HISTORICO_HTTP_VIVO = {"200", "201", "204", "301", "302", "307", "308",
+                        "401", "403", "405", "429", "500", "502", "503"}
+_HISTORICO_HTTP_MORTO = {"404", "410"}
+
+
+def _historico_itens(store: Store) -> tuple[list[dict[str, Any]], int | None]:
+    """Tudo que já foi medido, uma linha por entidade (D88, Entrega 3).
+
+    Âncora: `run_observations` de rodadas medidas (`done`/`done_with_errors`) —
+    nunca `entities.last_seen_run` (estado derivado/mutável, §6.21). O estado é
+    derivado da ÚLTIMA MEDIÇÃO do tipo (dns_status/ptr/state/http_status);
+    entidade sem medição do tipo vai para `nunca_medido`/`sem_medicao` —
+    nunca "limpo" por omissão. `na_ultima_rodada` e `carryover` dizem se a
+    entidade apareceu (e se foi re-medida por memória) na rodada mais recente.
+    """
+    rodadas = {
+        int(r["id"]): r["started_at"]
+        for r in store.conn.execute(
+            "SELECT id, started_at FROM runs "
+            "WHERE status IN ('done', 'done_with_errors') ORDER BY id")
+    }
+    if not rodadas:
+        return [], None
+    ultima = max(rodadas)
+    marc = ",".join("?" * len(rodadas))
+    ids = list(rodadas)
+
+    base: dict[str, dict[str, Any]] = {}
+    for r in store.conn.execute(
+        "SELECT e.entity_key AS key, e.label AS label, e.entity_type AS tipo, "
+        "       MIN(o.run_id) AS primeira, MAX(o.run_id) AS ultima "
+        "FROM run_observations o JOIN entities e ON e.entity_key = o.entity_key "
+        f"WHERE o.run_id IN ({marc}) AND e.entity_type IN "
+        "('host', 'ip', 'service', 'endpoint') GROUP BY e.entity_key",
+        ids,
+    ):
+        base[r["key"]] = {"key": r["key"], "label": r["label"], "tipo": r["tipo"],
+                          "primeira_rodada": r["primeira"], "ultima_rodada": r["ultima"]}
+
+    def _ultimas(attr: str) -> dict[str, tuple[int, str]]:
+        out: dict[str, tuple[int, str]] = {}
+        for r in store.conn.execute(
+            "SELECT o.entity_key AS key, o.run_id AS rid, o.value AS v "
+            f"FROM run_observations o WHERE o.run_id IN ({marc}) AND o.attribute = ? "
+            "ORDER BY o.run_id", (*ids, attr)):
+            out[r["key"]] = (r["rid"], r["v"])
+        return out
+
+    dns = _ultimas("dns_status")
+    ptr = _ultimas("ptr")
+    estado_svc = _ultimas("state")
+    tentativa = _ultimas("nmap_identify_attempt")
+    http = _ultimas("http_status")
+    carry = {r[0] for r in store.conn.execute(
+        "SELECT DISTINCT entity_key FROM run_observations "
+        "WHERE run_id = ? AND attribute = 'source' AND value LIKE 'carryover:%'",
+        (ultima,))}
+
+    def _medicao(ult: tuple[int, str] | None) -> tuple[int | None, str | None, str | None]:
+        if not ult:
+            return None, None, None
+        return ult[0], rodadas.get(ult[0]), ult[1]
+
+    itens: list[dict[str, Any]] = []
+    for key, item in base.items():
+        tipo, estado = item["tipo"], "sem_medicao"
+        med_run, med_em, med_valor = None, None, None
+        if tipo == "host":
+            if key in dns:
+                med_run, med_em, med_valor = _medicao(dns[key])
+                estado = "resolvendo" if med_valor == "NOERROR" else "nao_resolvendo"
+            else:
+                estado = "nunca_medido"
+        elif tipo == "ip":
+            if key in ptr:
+                med_run, med_em, med_valor = _medicao(ptr[key])
+                estado = "com_reverso"
+            else:
+                estado = "sem_reverso"
+        elif tipo == "service":
+            aberta = key in estado_svc and estado_svc[key][1] == "open"
+            if aberta and (key not in tentativa or tentativa[key][0] <= estado_svc[key][0]):
+                med_run, med_em, med_valor = _medicao(estado_svc[key])
+                estado = "aberta"
+            elif key in tentativa:
+                med_run, med_em, med_valor = _medicao(tentativa[key])
+                estado = "fechada" if aberta else "tentada_sem_abertura"
+            else:
+                estado = "sem_medicao"
+        elif tipo == "endpoint":
+            if key in http:
+                med_run, med_em, med_valor = _medicao(http[key])
+                estado = ("respondendo" if med_valor in _HISTORICO_HTTP_VIVO
+                          else "morta" if med_valor in _HISTORICO_HTTP_MORTO
+                          else "outro_status")
+            else:
+                estado = "sem_medicao"
+        itens.append({
+            **item, "estado": estado,
+            "ultima_medicao_rodada": med_run, "ultima_medicao_em": med_em,
+            "ultima_medicao_valor": med_valor,
+            "na_ultima_rodada": item["ultima_rodada"] == ultima,
+            "carryover": key in carry,
+        })
+    return itens, ultima
+
+
+@api.get("/historico")
+def historico() -> Any:
+    """Consolidado global (D88, Entrega 3): tudo que já foi medido, por tipo
+    e estado, com a última medição — não depende de uma única rodada."""
+    store = _store()
+    itens, ultima = _historico_itens(store)
+    if ultima is None:
+        return jsonify({"ultima_rodada": None, "total": 0, "page": 1, "pages": 1,
+                        "size": 50, "itens": [], "resumo": {"por_tipo": {}, "por_estado": {}}})
+    resumo = {
+        "por_tipo": {t: sum(1 for i in itens if i["tipo"] == t) for t in _HISTORICO_TIPOS},
+        "por_estado": {e: sum(1 for i in itens if i["estado"] == e)
+                       for e in sorted({i["estado"] for i in itens})},
+    }
+    q = (request.args.get("q") or "").strip().lower()
+    tipo = request.args.get("tipo") or ""
+    estado = request.args.get("estado") or ""
+    if q:
+        itens = [i for i in itens if q in i["label"].lower()]
+    if tipo in _HISTORICO_TIPOS:
+        itens = [i for i in itens if i["tipo"] == tipo]
+    if estado:
+        itens = [i for i in itens if i["estado"] == estado]
+    sort = request.args.get("sort") or "label"
+    reverse = request.args.get("dir") == "desc"
+    if sort == "ultima_medicao":
+        itens.sort(key=lambda i: (i["ultima_medicao_rodada"] or -1, i["label"]),
+                   reverse=reverse)
+    elif sort == "primeira_rodada":
+        itens.sort(key=lambda i: (i["primeira_rodada"], i["label"]), reverse=reverse)
+    else:
+        itens.sort(key=lambda i: i["label"], reverse=reverse)
+    try:
+        page = max(1, int(request.args.get("page", 1)))
+        size = min(200, max(10, int(request.args.get("size", 50))))
+    except ValueError:
+        abort(400, description="page/size devem ser inteiros")
+    total = len(itens)
+    pages = max(1, (total + size - 1) // size)
+    page = min(page, pages)
+    return jsonify({
+        "ultima_rodada": ultima, "total": total, "page": page, "pages": pages,
+        "size": size, "itens": itens[(page - 1) * size: page * size],
+        "resumo": resumo,
+    })
+
+
 # ---------------------------------------------------------------- dossiê
 
 def _secao(attr: str) -> str:

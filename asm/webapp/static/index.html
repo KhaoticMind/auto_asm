@@ -45,6 +45,7 @@
   <button type="button" role="tab" id="tab-btn-ips" data-tab="ips" aria-selected="false">IPs</button>
   <button type="button" role="tab" id="tab-btn-achados" data-tab="achados" aria-selected="false">Achados</button>
   <button type="button" role="tab" id="tab-btn-mudancas" data-tab="mudancas" aria-selected="false">Mudanças</button>
+  <button type="button" role="tab" id="tab-btn-historico" data-tab="historico" aria-selected="false">Histórico</button>
 </nav>
 
 <main>
@@ -199,6 +200,48 @@
       </div>
       <div id="diff-aviso"></div>
       <div id="diff-corpo"></div>
+    </div>
+  </section>
+
+  <!-- ===================== histórico global ===================== -->
+  <section id="tab-historico" role="tabpanel" aria-labelledby="tab-btn-historico" hidden>
+    <div class="panel">
+      <div class="toolbar">
+        <input type="search" id="hist-q" placeholder="Buscar entidade…" aria-label="Buscar entidade no histórico global">
+        <select id="hist-tipo" aria-label="Filtrar por tipo">
+          <option value="">tipo: todos</option>
+          <option value="host">hosts</option>
+          <option value="ip">IPs</option>
+          <option value="service">serviços</option>
+          <option value="endpoint">endpoints</option>
+        </select>
+        <select id="hist-estado" aria-label="Filtrar por estado da última medição">
+          <option value="">estado: todos</option>
+        </select>
+        <span id="hist-count" class="count" aria-live="polite"></span>
+      </div>
+      <div id="hist-resumo" class="dim"></div>
+      <div class="table-wrap">
+        <table id="tabela-historico" class="tabela">
+          <thead>
+            <tr>
+              <th class="sortable" data-sort="label">Entidade</th>
+              <th>Tipo</th>
+              <th>Estado (última medição)</th>
+              <th>Última medição</th>
+              <th>Rodadas</th>
+              <th>Na última</th>
+              <th>Carry-over</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="paginacao">
+        <button type="button" id="hist-page-prev" class="btn">← anterior</button>
+        <span id="hist-page-info"></span>
+        <button type="button" id="hist-page-next" class="btn">próxima →</button>
+      </div>
     </div>
   </section>
 </main>

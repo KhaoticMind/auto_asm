@@ -40,7 +40,7 @@ class RenderHostsPaginacaoTest(unittest.TestCase):
     def test_telas_ips_e_mudancas_registradas(self) -> None:
         # telas 7 (IPs) e 5 (mudanças) no roteador + dossiê de IP + roteamento
         # de entidade (host:/ip:/service: → dossiê certo; resto vira texto)
-        self.assertRegex(self.source, r'ROTAS = \["overview", "hosts", "ips", "achados", "mudancas"\]')
+        self.assertRegex(self.source, r'ROTAS = \["overview", "hosts", "ips", "achados", "mudancas", "historico"\]')
         self.assertRegex(self.source, r"async function openIpDossier")
         self.assertRegex(self.source, r"async function loadMudancas")
         self.assertRegex(self.source, r"function abrirEntidade")
@@ -67,6 +67,15 @@ class RenderHostsPaginacaoTest(unittest.TestCase):
                        "TLS vencendo", "Stack (server/tech/CDN)",
                        "Superfície medida (caminhos)", "Ruído", "Diff bruto"):
             self.assertIn(titulo, self.source)
+
+    def test_historico_global_na_ui(self) -> None:
+        # Entrega 3 (D88): tela consolidada global, paginada server-side,
+        # sem depender da rodada selecionada; estado sincronizado no render.
+        self.assertRegex(self.source, r"async function loadHistorico")
+        self.assertRegex(self.source, r"function renderHistorico\(data\)")
+        self.assertRegex(self.source, r"hist\.pages\s*=\s*data\.pages")
+        self.assertIn("tab-historico", pathlib.Path(__file__).resolve().parents[1].joinpath(
+            "asm/webapp/static/index.html").read_text(encoding="utf-8"))
 
     def test_status_de_rodada_traduzido_e_aviso_de_parcial(self) -> None:
         """Rodada parcial (interrompida/planned/running) não pode se passar por
