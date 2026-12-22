@@ -64,7 +64,11 @@ class ParsersTest(unittest.TestCase):
         from asm.scope import Scope
         scope = Scope.from_dict({"name": "teste", "domains": ["example.com"]})
         xml = b"<urlset>" + b" " * 10000 + b"<url><loc>https://example.com/a</loc></url></urlset>"
-        for limit, expected in ((100, ([], [], False)), (0, (["https://example.com/a"], [], True))):
+        # (limit, urls esperadas, completo, trecho do motivo esperado)
+        for limit, urls, completo, trecho in (
+            (100, [], False, "teto de bytes"),
+            (0, ["https://example.com/a"], True, None),
+        ):
             response = io.BytesIO(gzip.compress(xml))
             response.headers = {"Content-Encoding": "gzip"}
             opener = mock.MagicMock()
@@ -72,7 +76,12 @@ class ParsersTest(unittest.TestCase):
             with mock.patch("asm.collectors.published.urllib.request.build_opener", return_value=opener):
                 result = _fetch_sitemap("https://example.com/sitemap.xml", timeout=1,
                                         max_bytes=limit, scope=scope, deadline=time.monotonic() + 10)
-            self.assertEqual(result, expected)
+            self.assertEqual(result[:3], (urls, [], completo))
+            if completo:
+                self.assertIsNone(result[3])
+            else:
+                # §10.3/16: o motivo vem gravado, não só a contagem de falhas
+                self.assertIn(trecho, result[3])
 
     def test_sitemap_parcial_preserva_urls_lidas(self) -> None:
         import io
@@ -87,7 +96,43 @@ class ParsersTest(unittest.TestCase):
         with mock.patch("asm.collectors.published.urllib.request.build_opener", return_value=opener):
             result = _fetch_sitemap("https://example.com/sitemap.xml", timeout=1,
                                     max_bytes=100, scope=scope, deadline=time.monotonic() + 10)
-        self.assertEqual(result, (["https://example.com/a"], [], False))
+        self.assertEqual(result[:3], (["https://example.com/a"], [], False))
+        self.assertIn("teto de bytes", result[3])
+
+    def test_sitemap_falha_registra_url_e_motivo(self) -> None:
+        """§10.3/16: '2 sitemaps falharam' sem QUAIS repetiu por 4 rodadas.
+
+        A contagem (`published_sitemap_failed`) continua existindo; ao lado, cada
+        falha vira `published_sitemap_fail` com URL + motivo (timeout, teto,
+        parse, exceção) — é o que permite saber se são os mesmos todo mês.
+        """
+        from types import SimpleNamespace
+        from asm.collectors.published import PublishedCollector
+        from asm.scope import Scope
+
+        col = PublishedCollector()
+        col._sitemaps = ["https://www.example.com/sm.xml", "https://www.example.com/grande.xml"]
+        scope = Scope.from_dict({"name": "teste", "domains": ["example.com"]})
+        cfg = SimpleNamespace(published_fetch_sitemaps=True,
+                              published_max_sitemap_fetches=0,
+                              published_timeout_s=5, published_max_bytes=0,
+                              published_step_timeout_s=60)
+        ctx = SimpleNamespace(cfg=cfg, scope=scope)
+        respostas = {
+            "https://www.example.com/sm.xml": ([], [], False, "TimeoutError: prazo de sitemap atingido"),
+            "https://www.example.com/grande.xml": ([], [], False, "teto de bytes (published_max_bytes)"),
+        }
+        with mock.patch("asm.collectors.published._fetch_sitemap",
+                        side_effect=lambda url, **kw: respostas[url]):
+            obs = list(col._buscar_sitemaps(ctx))
+        contagem = [(a, v) for _k, _t, _l, a, v in obs if a == "published_sitemap_failed"]
+        detalhes = [v for _k, _t, _l, a, v in obs if a == "published_sitemap_fail"]
+        self.assertEqual(contagem, [("published_sitemap_failed", "2")])
+        self.assertEqual(len(detalhes), 2)
+        self.assertIn("sm.xml", detalhes[0])
+        self.assertIn("prazo", detalhes[0])
+        self.assertIn("grande.xml", detalhes[1])
+        self.assertIn("teto de bytes", detalhes[1])
 
     def test_prazo_interrompe_operacao_bloqueada(self) -> None:
         import signal
@@ -389,7 +434,7 @@ class PublishedCollectionTest(unittest.TestCase):
         robots = {"https://www.example.com/robots.txt": {
             "url": "https://www.example.com/robots.txt", "status_code": 200,
             "body": f"Sitemap: {raiz}\n"}}
-        with mock.patch("asm.collectors.published._fetch_sitemap", side_effect=lambda url, **_: (*parse_sitemap(docs[url]), True)) as fetch:
+        with mock.patch("asm.collectors.published._fetch_sitemap", side_effect=lambda url, **_: (*parse_sitemap(docs[url]), True, None)) as fetch:
             summary = self._scan(published_fetch_sitemaps=True,
                                  published_max_sitemap_fetches=0, web_extra=robots)
         self.assertEqual([call.args[0] for call in fetch.call_args_list], [raiz, filho, neto])
@@ -397,7 +442,7 @@ class PublishedCollectionTest(unittest.TestCase):
         self.assertEqual(self._dominio(summary.run_id, "published_sitemap_out_of_scope"), {"1"})
         self.assertEqual(self._endpoint(summary.run_id, "www.example.com/pagina/9", "declared_by"), {"sitemap"})
 
-        with mock.patch("asm.collectors.published._fetch_sitemap", side_effect=lambda url, **_: (*parse_sitemap(docs[url]), True)) as fetch:
+        with mock.patch("asm.collectors.published._fetch_sitemap", side_effect=lambda url, **_: (*parse_sitemap(docs[url]), True, None)) as fetch:
             limited = self._scan(published_fetch_sitemaps=True,
                                  published_max_sitemap_fetches=2, web_extra=robots)
         self.assertEqual([call.args[0] for call in fetch.call_args_list], [raiz, filho])
@@ -405,7 +450,7 @@ class PublishedCollectionTest(unittest.TestCase):
 
     def test_sitemap_declarado_e_buscado_e_limitado(self) -> None:
         xml = "<urlset><url><loc>https://www.example.com/pagina/9</loc></url></urlset>"
-        with mock.patch("asm.collectors.published._fetch_sitemap", return_value=(*parse_sitemap(xml), True)):
+        with mock.patch("asm.collectors.published._fetch_sitemap", return_value=(*parse_sitemap(xml), True, None)):
             summary = self._scan(
                 published_fetch_sitemaps=True,
                 web_extra={
@@ -422,7 +467,7 @@ class PublishedCollectionTest(unittest.TestCase):
         self.assertEqual(self._dominio(summary.run_id, "published_sitemap_fetched"), {"1"})
 
         # desligado: conta o que ficou de fora, não omite
-        with mock.patch("asm.collectors.published._fetch_sitemap", return_value=(*parse_sitemap(xml), True)):
+        with mock.patch("asm.collectors.published._fetch_sitemap", return_value=(*parse_sitemap(xml), True, None)):
             outra = self._scan(
                 published_fetch_sitemaps=False,
                 web_extra={

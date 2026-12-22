@@ -430,7 +430,13 @@ class Config:
     carryover_layers: str = "hosts,endpoints,ips,services"
     nmap_sweep_enabled: bool = True
     nmap_sweep_block_prefix: int = 27        # 32 IPs por bloco (unidade de retomada)
-    nmap_sweep_ports: str = "full"           # todas as portas TCP
+    # default do operador (r5, 2026-12-18; alinhado no versionado em 2026-12-22 —
+    # §10.3/19): `core,moderno` = 241 portas do catálogo `ports@v1` (o próprio
+    # design do catálogo diz "core é a lista da VARREDURA"). `full` (65.535)
+    # continua disponível como escolha explícita; a janela de reuso por bloco é
+    # por política (`current_policy`), então trocar de catálogo re-mede o que
+    # importa em vez de fingir cobertura (D80).
+    nmap_sweep_ports: str = "core,moderno"
     nmap_sweep_timing: str = "-T3"
     nmap_sweep_min_parallelism: int = 50
     nmap_sweep_max_retries: int = 3
@@ -871,7 +877,7 @@ EXAMPLE_CONFIG: dict = {
     "ptr_axfr_step_timeout_s": 600,
     "nmap_sweep_enabled": True,
     "nmap_sweep_block_prefix": 27,
-    "nmap_sweep_ports": "full",
+    "nmap_sweep_ports": "core,moderno",
     "nmap_sweep_timing": "-T3",
     "nmap_sweep_min_parallelism": 50,
     "nmap_sweep_max_retries": 3,

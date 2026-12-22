@@ -250,7 +250,8 @@ A UI é view **somente-leitura** (`mode=ro`) do banco, bind `127.0.0.1` por defa
   `audit_collapse_factor` (0.35 × máximo histórico), `audit_suspect_factor` (0.7),
   `audit_hard_floor` (0.05 sem histórico), `audit_max_inconclusive` (0.25 de `no_answer`).
 - **Varredura de portas**: `nmap_sweep_enabled`, `nmap_sweep_block_prefix` (27 = 32 IPs),
-  `nmap_sweep_ports` (`full`), `nmap_sweep_timing` (`-T3`), `nmap_sweep_min_parallelism`
+  `nmap_sweep_ports` (`core,moderno` — política do operador, §10.3/19; `full` continua
+  disponível como escolha explícita), `nmap_sweep_timing` (`-T3`), `nmap_sweep_min_parallelism`
   (50), `nmap_sweep_max_retries` (3), `nmap_sweep_max_rate` (0), `nmap_sweep_host_timeout_s`
   (300), `nmap_sweep_max_blocks` (0 = sem teto), `nmap_sweep_block_reuse_days` (0),
   `nmap_sweep_max_addresses` (0 = sem teto), `nmap_sweep_gate_every_blocks` (25 = revalida o

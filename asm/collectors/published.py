@@ -298,13 +298,19 @@ def _sitemap_deadline(deadline):
 
 
 def _fetch_sitemap(url: str, *, timeout: float, max_bytes: int, scope, deadline: float):
-    """Lê sitemap em fluxo; 0 remove o teto de bytes, mantendo prazo e escopo."""
+    """Lê sitemap em fluxo; 0 remove o teto de bytes, mantendo prazo e escopo.
+
+    Devolve `(urls, indexes, completo, motivo)`: quando incompleto, `motivo` diz
+    POR QUÊ (prazo/teto/parse/exceção) — a contagem de falhas já existia, mas
+    "2 sitemaps falharam" sem QUAIS repetiu por 4 rodadas (§10.3/16) e ação exige
+    saber se são os mesmos todo mês.
+    """
     if not _sitemap_in_scope(url, scope):
         return None
     parser = _SitemapStream()
 
-    def partial():
-        return parser.urls, parser.indexes, False
+    def partial(motivo: str):
+        return parser.urls, parser.indexes, False, motivo
 
     pedido = urllib.request.Request(url, headers={"User-Agent": DEFAULT_UA,
         "Accept": "application/xml,text/xml,text/plain,*/*", "Accept-Encoding": "gzip"})
@@ -321,7 +327,7 @@ def _fetch_sitemap(url: str, *, timeout: float, max_bytes: int, scope, deadline:
             size = 0
             while True:
                 if time.monotonic() >= deadline:
-                    return partial()
+                    return partial("prazo de leitura atingido")
                 data = getattr(source, "read1", source.read)(65536)
                 if not data:
                     break
@@ -329,15 +335,17 @@ def _fetch_sitemap(url: str, *, timeout: float, max_bytes: int, scope, deadline:
                 if max_bytes > 0 and size > max_bytes:
                     keep = max(0, len(data) - (size - max_bytes))
                     parser.feed(decoder.decode(data[:keep]))
-                    return partial()
+                    return partial("teto de bytes (published_max_bytes)")
                 parser.feed(decoder.decode(data))
             parser.feed(decoder.decode(b"", final=True))
             parser.close()
             if parser.buffer is not None:
-                return partial()
-            return parser.urls, parser.indexes, True
-    except (urllib.error.URLError, OSError, ValueError, EOFError, zlib.error):
-        return partial()
+                return partial("XML truncado (parse incompleto)")
+            return parser.urls, parser.indexes, True, None
+    except (urllib.error.URLError, OSError, ValueError, EOFError, zlib.error) as exc:
+        # TimeoutError (prazo via SIGALRM) é subclasse de OSError: o texto do
+        # próprio erro ("prazo de sitemap atingido") já diz o motivo.
+        return partial(f"{type(exc).__name__}: {str(exc)[:160]}")
 
 
 # ------------------------------------------------------------------ coletor
@@ -712,6 +720,7 @@ class PublishedCollector(Collector):
         pendentes = deque(fila)
         vistos = set(fila)
         fora = falhas = 0
+        falha_detalhe: list[str] = []     # "url: motivo" — §10.3/16 (qual sitemap, por quê)
         while pendentes:
             if (limite > 0 and self._sitemaps_buscados >= limite) or time.monotonic() >= prazo:
                 break
@@ -724,10 +733,12 @@ class PublishedCollector(Collector):
             self._sitemaps_buscados += 1
             if resultado is None:
                 falhas += 1
+                falha_detalhe.append(f"{url}: fora de escopo no fetch")
                 continue
-            urls, aninhados, completo = resultado
+            urls, aninhados, completo, motivo = resultado
             if not completo:
                 falhas += 1
+                falha_detalhe.append(f"{url}: {motivo or 'incompleto (motivo não informado)'}")
             for alvo in urls:
                 p = _split_url(alvo)
                 if p is None or not ctx.scope.domain_in_scope(p[0]):
@@ -754,6 +765,10 @@ class PublishedCollector(Collector):
                 yield (escopo, "domain", domain, "published_sitemap_out_of_scope", str(fora))
             if falhas:
                 yield (escopo, "domain", domain, "published_sitemap_failed", str(falhas))
+                # QUAIS falharam e por quê (a contagem não é silêncio, mas a ação
+                # exige saber se são os mesmos URLs todo mês — §10.3/16)
+                for detalhe in falha_detalhe:
+                    yield (escopo, "domain", domain, "published_sitemap_fail", detalhe)
             yield (escopo, "domain", domain, "published_declared_endpoints", str(len(self._declarados)))
 
     def extra_observations(self, ctx: CollectorContext) -> Iterator[Observation]:
